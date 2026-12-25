@@ -53,7 +53,19 @@ frametrace: 12000 frames in 24.6 s, avg 487 fps, frame time p50 2.05 ms, p99 2.9
 
 ## Install
 
-Needs a Rust toolchain (`sudo pacman -S rust` on Arch).
+```sh
+curl -fsSL https://raw.githubusercontent.com/Pettersen3008/frametrace/main/scripts/install.sh | sh
+```
+
+This downloads the source, builds it and installs it for your user. It needs `git` and a Rust
+toolchain (`sudo pacman -S git rust` on Arch), and it does not need root. You can
+[read the script](scripts/install.sh) first.
+
+Run the same command again to update.
+
+### Other ways
+
+From a checkout, which is what to use when you change the code:
 
 ```sh
 git clone https://github.com/Pettersen3008/frametrace
@@ -61,9 +73,34 @@ cd frametrace
 ./scripts/install.sh
 ```
 
-This puts the library in `~/.local/share/frametrace/`, registers it as an implicit Vulkan layer
-in `~/.local/share/vulkan/implicit_layer.d/`, and puts the `frametrace` command in
-`~/.local/bin/`. The layer stays off until asked for.
+As an Arch package, installed system-wide and removed with `pacman`:
+
+```sh
+git clone https://github.com/Pettersen3008/frametrace
+cd frametrace/packaging
+makepkg -si
+```
+
+### Where things go
+
+| What | Where |
+| --- | --- |
+| Your settings | `~/.config/frametrace/frametrace.toml` |
+| The layer | `~/.local/share/frametrace/libframetrace.so` |
+| The layer's registration | `~/.local/share/vulkan/implicit_layer.d/frametrace.json` |
+| The `frametrace` command | `~/.local/bin/frametrace` |
+| The installer's copy of the source | `~/.local/share/frametrace/source/` |
+
+The settings file is created the first time you save. `frametrace path` prints where it is
+expected. The layer keeps no cache and no log, and it stays off until asked for.
+
+### Uninstall
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Pettersen3008/frametrace/main/scripts/uninstall.sh | sh
+```
+
+Your settings stay. Add `-s -- --purge` after `sh` to remove them too.
 
 ## Use
 
@@ -171,7 +208,8 @@ assets/               The glyph atlas, baked from the Geist fonts.
 examples/headless.rs  A test tool that presents frames without a window and saves one.
 tools/                Scripts that rebuild the atlas and the shaders.
 manifest/             The layer manifest the Vulkan loader reads.
-scripts/install.sh    Build and install for the current user.
+scripts/              Install and uninstall for the current user.
+packaging/            The Arch Linux package.
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks a change has to pass, how to see the HUD

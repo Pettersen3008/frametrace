@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT
+#
+# Arch Linux package that builds FrameTrace from the latest commit. Build and install it with
+# `makepkg -si` in this directory.
+#
+# Maintainer: Pettersen3008 <https://github.com/Pettersen3008>
+
+pkgname=frametrace-git
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Frame pacing HUD and frame limiter for Vulkan games"
+arch=('x86_64')
+url="https://github.com/Pettersen3008/frametrace"
+license=('MIT' 'OFL-1.1')
+depends=('gcc-libs' 'glibc' 'vulkan-icd-loader')
+makedepends=('cargo' 'git')
+provides=('frametrace')
+conflicts=('frametrace')
+source=("frametrace::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd frametrace
+    printf '%s.r%s.g%s' \
+        "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" \
+        "$(git rev-list --count HEAD)" \
+        "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+    cd frametrace
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd frametrace
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release
+}
+
+check() {
+    cd frametrace
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo test --frozen --release
+}
+
+package() {
+    cd frametrace
+    install -Dm755 target/release/libframetrace.so "$pkgdir/usr/lib/libframetrace.so"
+    install -Dm755 target/release/frametrace "$pkgdir/usr/bin/frametrace"
+
+    # System-wide, the loader finds the library in /usr/lib by its file name.
+    install -Dm644 manifest/frametrace.json "$pkgdir/usr/share/vulkan/implicit_layer.d/frametrace.json"
+    sed -i 's|"library_path": ".*"|"library_path": "libframetrace.so"|' \
+        "$pkgdir/usr/share/vulkan/implicit_layer.d/frametrace.json"
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 assets/GEIST-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/GEIST-OFL.txt"
+}
