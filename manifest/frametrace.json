@@ -1,0 +1,13 @@
+{
+  "file_format_version": "1.0.0",
+  "layer": {
+    "name": "VK_LAYER_FRAMETRACE_capture",
+    "type": "GLOBAL",
+    "library_path": "../../frametrace/libframetrace.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "FrameTrace frame pacing capture",
+    "enable_environment": { "FRAMETRACE": "1" },
+    "disable_environment": { "FRAMETRACE_DISABLE": "1" }
+  }
+}
