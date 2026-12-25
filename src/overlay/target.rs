@@ -70,8 +70,6 @@ struct Slot {
     commands: vk::CommandBuffer,
     /// Signalled when the GPU has finished this slot's last draw. Created signalled.
     idle: vk::Fence,
-    /// Signalled by this slot's draw, and waited on by the present that follows it.
-    drawn: vk::Semaphore,
     vertices: HostBuffer,
     /// The [`Frame::generation`] that `vertices` holds, and its number of shapes.
     generation: Option<u64>,
@@ -87,6 +85,13 @@ pub(super) struct Target {
     pipeline: vk::Pipeline,
     views: Vec<vk::ImageView>,
     framebuffers: Vec<vk::Framebuffer>,
+    /// One semaphore per swapchain image, signalled by the HUD's draw into that image and waited
+    /// on by the present that follows.
+    ///
+    /// It is per image because the presentation engine may hold on to a present's semaphore
+    /// until that image is acquired again. Presenting an image a second time proves it was, so
+    /// that is the one moment its semaphore is known to be free.
+    drawn: Vec<vk::Semaphore>,
     pool: vk::CommandPool,
     /// The queue family `pool` belongs to. Draws are only submitted to queues of this family.
     pub(super) queue_family: u32,
@@ -106,6 +111,7 @@ impl Target {
             pipeline: vk::Pipeline::null(),
             views: Vec::new(),
             framebuffers: Vec::new(),
+            drawn: Vec::new(),
             pool: vk::CommandPool::null(),
             queue_family: 0,
             slots: Vec::new(),
@@ -186,6 +192,8 @@ impl Target {
                     None,
                 )?;
                 self.framebuffers.push(framebuffer);
+                self.drawn
+                    .push(device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?);
             }
 
             self.pool = device.create_command_pool(
@@ -203,7 +211,6 @@ impl Target {
                 self.slots.push(Slot {
                     commands,
                     idle: vk::Fence::null(),
-                    drawn: vk::Semaphore::null(),
                     vertices: HostBuffer::null(),
                     generation: None,
                     quad_count: 0,
@@ -216,7 +223,6 @@ impl Target {
                     &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
                     None,
                 )?;
-                slot.drawn = device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
                 slot.vertices = HostBuffer::create(
                     gpu,
                     VERTEX_BUFFER_SIZE,
@@ -252,7 +258,10 @@ impl Target {
         wait: &[vk::Semaphore],
     ) -> Result<Option<vk::Semaphore>, vk::Result> {
         let device = &gpu.device;
-        let Some(&framebuffer) = self.framebuffers.get(image_index as usize) else {
+        let image = image_index as usize;
+        let (Some(&framebuffer), Some(&drawn)) =
+            (self.framebuffers.get(image), self.drawn.get(image))
+        else {
             return Ok(None);
         };
         let Some(wait_stages) = WAIT_STAGES.get(..wait.len()) else {
@@ -339,7 +348,7 @@ impl Target {
         }
 
         let buffers = [slot.commands];
-        let signals = [slot.drawn];
+        let signals = [drawn];
         let submit = vk::SubmitInfo::default()
             .wait_semaphores(wait)
             .wait_dst_stage_mask(wait_stages)
@@ -354,7 +363,7 @@ impl Target {
             device.queue_submit(queue, &[submit], slot.idle)?;
         }
 
-        Ok(Some(slot.drawn))
+        Ok(Some(drawn))
     }
 
     /// Waits for the GPU to finish this target's draws, then destroys every resource.
@@ -383,10 +392,12 @@ impl Target {
             }
             for slot in &mut self.slots {
                 device.destroy_fence(slot.idle, None);
-                device.destroy_semaphore(slot.drawn, None);
                 slot.vertices.destroy(device);
             }
             device.destroy_command_pool(self.pool, None);
+            for &drawn in &self.drawn {
+                device.destroy_semaphore(drawn, None);
+            }
             for &framebuffer in &self.framebuffers {
                 device.destroy_framebuffer(framebuffer, None);
             }
@@ -423,8 +434,9 @@ fn frame_constants(
     ];
 
     let mut bytes = [0; FRAME_CONSTANTS_SIZE as usize];
-    for (chunk, word) in bytes.chunks_exact_mut(size_of::<u32>()).zip(words) {
-        chunk.copy_from_slice(&word);
+    let (chunks, _) = bytes.as_chunks_mut::<{ size_of::<u32>() }>();
+    for (chunk, word) in chunks.iter_mut().zip(words) {
+        *chunk = word;
     }
     bytes
 }

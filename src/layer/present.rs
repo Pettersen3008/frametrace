@@ -7,7 +7,10 @@ use std::time::Instant;
 use ash::vk;
 
 use super::registry;
-use crate::limiter;
+use crate::{
+    limiter,
+    overlay::Overlay, //
+};
 
 /// Hook for `vkGetDeviceQueue`. Notes which family the queue belongs to.
 ///
@@ -168,7 +171,7 @@ pub(super) unsafe extern "system" fn queue_present(
 
         // SAFETY: Vulkan requires `present_info` to be valid, and this is `vkQueuePresentKHR`
         // on the overlay's device. The presenter lock keeps other threads off the overlay.
-        presenter.overlay.as_mut().and_then(|overlay| unsafe {
+        let drawn = presenter.overlay.as_mut().and_then(|overlay| unsafe {
             overlay.draw(
                 queue,
                 &*present_info,
@@ -176,7 +179,16 @@ pub(super) unsafe extern "system" fn queue_present(
                 &state.background,
                 now,
             )
-        })
+        });
+        // Time the HUD spent creating its resources is the layer's, not the game's.
+        if presenter
+            .overlay
+            .as_mut()
+            .is_some_and(Overlay::take_did_setup)
+        {
+            presenter.stats.discard_running_interval();
+        }
+        drawn
     };
 
     let result = match drawn {

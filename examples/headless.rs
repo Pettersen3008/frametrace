@@ -249,9 +249,15 @@ fn main() {
         let acquired = device
             .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
             .unwrap();
-        let rendered = device
-            .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-            .unwrap();
+        // One per image: a present may hold on to its semaphore until the image is acquired again.
+        let rendered: Vec<vk::Semaphore> = images
+            .iter()
+            .map(|_| {
+                device
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                    .unwrap()
+            })
+            .collect();
         let done = device
             .create_fence(&vk::FenceCreateInfo::default(), None)
             .unwrap();
@@ -332,9 +338,9 @@ fn main() {
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 vk::ImageLayout::PRESENT_SRC_KHR,
             );
-            submit_and_wait(&[acquired], &[rendered]);
+            submit_and_wait(&[acquired], &[rendered[index as usize]]);
 
-            let (wait, chains, indices) = ([rendered], [swapchain], [index]);
+            let (wait, chains, indices) = ([rendered[index as usize]], [swapchain], [index]);
             swapchains
                 .queue_present(
                     queue,
@@ -433,7 +439,9 @@ fn main() {
         device.free_memory(memory, None);
         device.destroy_buffer(readback, None);
         device.destroy_fence(done, None);
-        device.destroy_semaphore(rendered, None);
+        for semaphore in rendered {
+            device.destroy_semaphore(semaphore, None);
+        }
         device.destroy_semaphore(acquired, None);
         device.destroy_command_pool(pool, None);
         swapchains.destroy_swapchain(swapchain, None);

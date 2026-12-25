@@ -53,6 +53,10 @@ FRAMETRACE=1 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
     cargo run --release --example headless -- frame.bmp
 ```
 
+The validation layers have to be installed (`vulkan-validation-layers` on Arch). Without them the
+loader skips them without a word and the run proves nothing, so look for a line that mentions
+`VK_LAYER_KHRONOS_validation` in the output of `VK_LOADER_DEBUG=layer`.
+
 The tool reads the image back after presenting it, which the validation layers report once as
 `non-acquired-swapchain-image-used`. Any other message is a bug in the change.
 

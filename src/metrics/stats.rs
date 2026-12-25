@@ -90,8 +90,8 @@ impl FrameStats {
     #[inline]
     pub(crate) fn record_present(&mut self, now: Instant) {
         let Some(previous) = self.last_present.replace(now) else {
-            self.epoch_started = Some(now);
-            self.snapshot_taken = Some(now);
+            self.epoch_started.get_or_insert(now);
+            self.snapshot_taken.get_or_insert(now);
             return;
         };
         let interval = now.saturating_duration_since(previous);
@@ -117,6 +117,14 @@ impl FrameStats {
                 duration: interval,
             });
         }
+    }
+
+    /// Leaves the time from the previous present to the next one unmeasured.
+    ///
+    /// For time the layer spent on itself inside a present, such as creating the HUD's
+    /// resources. It is not the game's frame time and must not show up as a spike.
+    pub(crate) fn discard_running_interval(&mut self) {
+        self.last_present = None;
     }
 
     /// Makes the older epoch the running one and empties it.
@@ -191,6 +199,23 @@ mod tests {
 
         assert_eq!(stats.session().count(), 2);
         assert_eq!(stats.session().total(), 2 * FRAME);
+    }
+
+    #[test]
+    fn given_time_the_layer_spent_on_itself_when_discarded_then_it_is_not_measured() {
+        let setup = 30 * FRAME;
+        let mut stats = FrameStats::new();
+        let now = present_steadily(&mut stats, Instant::now(), 3);
+
+        stats.discard_running_interval();
+        present_steadily(&mut stats, now + setup, 2);
+
+        assert_eq!(
+            stats.session().count(),
+            3,
+            "two intervals before, one after"
+        );
+        assert_eq!(stats.session().max(), Some(FRAME));
     }
 
     #[test]

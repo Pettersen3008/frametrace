@@ -111,6 +111,8 @@ pub(crate) struct Overlay {
     shared: Option<Shared>,
     /// Set when the shared resources could not be created. The overlay then stays off.
     broken: bool,
+    /// Set when a draw created GPU resources, which takes time that is not the game's.
+    did_setup: bool,
     hud: Hud,
 }
 
@@ -126,6 +128,7 @@ impl Overlay {
             swapchains: Vec::new(),
             shared: None,
             broken: false,
+            did_setup: false,
             hud: Hud {
                 geometry: Geometry::new(),
                 generation: 0,
@@ -252,6 +255,7 @@ impl Overlay {
         }
 
         if self.shared.is_none() {
+            self.did_setup = true;
             // SAFETY: The caller guarantees the device and the queue, and `family` is the
             // queue's graphics-capable family.
             match unsafe { Shared::create(&self.gpu, queue, family) } {
@@ -265,6 +269,7 @@ impl Overlay {
         let shared = self.shared.as_ref()?;
 
         if matches!(swapchain.target, TargetState::Pending) {
+            self.did_setup = true;
             // SAFETY: The swapchain is live, since it is being presented to, and was checked
             // above to allow colour attachment use. `shared` was created on this device.
             let created = unsafe { Target::create(&self.gpu, shared, swapchain.surface, family) };
@@ -314,6 +319,14 @@ impl Overlay {
                 None
             }
         }
+    }
+
+    /// Returns whether a draw since the last call created GPU resources.
+    ///
+    /// Creating them blocks for a while, inside a present. The caller uses this to keep that
+    /// time out of the frame statistics.
+    pub(crate) fn take_did_setup(&mut self) -> bool {
+        core::mem::take(&mut self.did_setup)
     }
 
     /// Releases every GPU resource. Call it before the device is destroyed.
