@@ -84,6 +84,38 @@ pub(crate) fn print(intervals: &Histogram) {
     }
 }
 
+/// Microseconds in a second, for display.
+const MICROS_PER_SEC: f64 = 1_000_000.0;
+
+/// Writes how long the layer's own work took per present to standard error.
+///
+/// `own_time` holds one sample per present: the time from entering the hook to handing the
+/// present on, which covers measuring and drawing the HUD. Like [`print`], this is not for a
+/// presentation path.
+pub(crate) fn print_own_time(own_time: &Histogram) {
+    let micros = |duration: Duration| duration.as_secs_f64() * MICROS_PER_SEC;
+    let figures = (
+        own_time.quantile(Quantile::P50),
+        own_time.quantile(Quantile::P99),
+        own_time.quantile(Quantile::P99_9),
+        own_time.max(),
+    );
+
+    if let (Some(p50), Some(p99), Some(p99_9), Some(max)) = figures {
+        let line = format!(
+            "frametrace: own time per present p50 {:.2} \u{b5}s, p99 {:.2} \u{b5}s, \
+             p99.9 {:.2} \u{b5}s, max {:.2} \u{b5}s, over {} presents\n",
+            micros(p50),
+            micros(p99),
+            micros(p99_9),
+            micros(max),
+            own_time.count(),
+        );
+        // See `print` for why the error is dropped.
+        let _ = io::stderr().write_all(line.as_bytes());
+    }
+}
+
 /// Converts a duration to fractional milliseconds.
 fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * MILLIS_PER_SEC

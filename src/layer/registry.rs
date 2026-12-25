@@ -20,7 +20,10 @@ use ash::vk::{
 use crate::{
     background::Background,
     limiter::Limiter,
-    metrics::FrameStats,
+    metrics::{
+        FrameStats,
+        Histogram, //
+    },
     overlay::Overlay, //
 };
 
@@ -99,8 +102,10 @@ pub(super) struct NextDevice {
 pub(super) struct Presenter {
     /// Frame intervals measured on this device.
     pub(super) stats: FrameStats,
-    /// The HUD, unless it is disabled or the device cannot support it.
+    /// The HUD, unless the device cannot support it.
     pub(super) overlay: Option<Overlay>,
+    /// How long the layer's own work took in each present, if profiling was asked for.
+    pub(super) own_time: Option<Box<Histogram>>,
 }
 
 /// State kept for one `VkDevice`.
@@ -117,13 +122,21 @@ pub(super) struct DeviceState {
 
 impl DeviceState {
     /// Creates the state of a new device.
-    pub(super) fn new(next: NextDevice, overlay: Option<Overlay>, background: Background) -> Self {
+    ///
+    /// With `profile` set, the layer also measures how long its own work takes in each present.
+    pub(super) fn new(
+        next: NextDevice,
+        overlay: Option<Overlay>,
+        background: Background,
+        profile: bool,
+    ) -> Self {
         Self {
             next,
             background,
             presenter: Mutex::new(Presenter {
                 stats: FrameStats::new(),
                 overlay,
+                own_time: profile.then(|| Box::new(Histogram::new())),
             }),
             limiter: Mutex::new(None),
         }

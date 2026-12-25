@@ -116,6 +116,32 @@ In Steam, set the launch options of a game to `FRAMETRACE=1 %command%`.
 
 `FRAMETRACE_OVERLAY=0` turns the HUD off and keeps the measuring, the limiter and the summary.
 
+### On for every game
+
+Start Steam itself with the variable set, and every game it launches inherits it:
+
+```sh
+FRAMETRACE=1 steam
+```
+
+To make that permanent, copy `/usr/share/applications/steam.desktop` to
+`~/.local/share/applications/` and put `env FRAMETRACE=1` in front of the command on its `Exec=`
+lines.
+
+### Shortcuts
+
+`frametrace toggle` hides the HUD in every running game, and shows it again. A game reacts within
+a quarter of a second. `frametrace settings` opens the settings page, and reuses a server that is
+already running. Bind both to keys in your desktop, and they work whatever game has the keyboard.
+In Hyprland:
+
+```ini
+bind = SUPER, F12, exec, frametrace toggle
+bind = SUPER SHIFT, F12, exec, frametrace settings
+```
+
+Hiding is separate from the settings file, so it never rewrites your settings.
+
 ## Settings
 
 ```sh
@@ -187,6 +213,14 @@ Measuring adds 47 ns to each `vkQueuePresentKHR` call on a Ryzen 7 9800X3D, agai
 
 ```sh
 cargo test --release -- --ignored --nocapture present_hook_overhead
+```
+
+That is a tight loop, the best case. To see what the layer costs in a real program, run it with
+`FRAMETRACE_PROFILE=1`. It then times its own work in every present and prints a second line on
+exit:
+
+```
+frametrace: own time per present p50 24.35 µs, p99 94.34 µs, p99.9 231.68 µs, max 4858.42 µs, over 3000 presents
 ```
 
 Drawing the HUD adds one small command buffer and one queue submission per frame. Hardware

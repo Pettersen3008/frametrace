@@ -2,7 +2,8 @@
 
 //! The layer's background thread: everything that reads a file while a game runs.
 //!
-//! Once a second the thread samples the hardware and checks whether the settings file changed.
+//! Four times a second the thread checks whether the settings changed, and once a second it
+//! samples the hardware.
 //! The presentation path never waits for it. It copies the latest result, under a lock the
 //! thread only ever holds for a copy of its own.
 
@@ -36,9 +37,13 @@ use crate::{
     },
 };
 
-/// How often the thread wakes. Load figures are averages over this period, and a change to the
-/// settings file shows up in the game within it.
-const PERIOD: Duration = Duration::from_secs(1);
+/// How often the thread looks at the settings. A change to them, or the hotkey that hides the
+/// HUD, shows up in the game within this time, so it is short enough to feel immediate.
+const POLL_PERIOD: Duration = Duration::from_millis(250);
+
+/// The hardware is sampled on every this many polls: once a second. Load figures are averages
+/// over that time, and reading them more often would only cost more.
+const POLLS_PER_SAMPLE: u32 = 4;
 
 /// What the thread last found.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -80,7 +85,7 @@ impl Background {
     ///
     /// Performs file I/O, so it belongs to start-up.
     pub(crate) fn start(source: Source, gpu: Option<GpuId>) -> Self {
-        let mut modified = source.modified();
+        let mut stamp = source.stamp();
         let mut latest = Latest {
             config: source.load(),
             hardware: Reading::default(),
@@ -98,20 +103,28 @@ impl Background {
                 let mut sources = Sources::of_system(gpu);
 
                 move || {
+                    let mut polls = 0_u32;
+
                     while !shared.stop.load(Ordering::Acquire) {
                         // Parking, unlike sleeping, ends early when the owner wants to stop.
-                        thread::park_timeout(PERIOD);
+                        thread::park_timeout(POLL_PERIOD);
+                        polls = polls.wrapping_add(1);
 
-                        let now_modified = source.modified();
-                        if now_modified != modified {
-                            modified = now_modified;
+                        let now_stamp = source.stamp();
+                        let settings_changed = now_stamp != stamp;
+                        if settings_changed {
+                            stamp = now_stamp;
                             latest.config = source.load();
                         }
                         // Nobody looks at the hardware figures while the HUD is off.
-                        if latest.config.overlay {
+                        let sample_due =
+                            polls.is_multiple_of(POLLS_PER_SAMPLE) && latest.config.overlay;
+                        if sample_due {
                             latest.hardware = sources.sample();
                         }
-                        shared.publish(latest);
+                        if settings_changed || sample_due {
+                            shared.publish(latest);
+                        }
                     }
                 }
             })

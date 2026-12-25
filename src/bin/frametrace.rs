@@ -2,9 +2,10 @@
 
 //! The `frametrace` command: a settings page for the layer.
 //!
-//! `frametrace settings` serves a page on this machine that edits the settings file. The layer
-//! re-reads that file while a game runs, so saving in the page changes the HUD of a running game.
-//! The two programs share nothing but the file.
+//! `frametrace settings` serves a page on this machine that edits the settings file, and
+//! `frametrace toggle` hides or shows the HUD. The layer looks at the settings a few times a
+//! second while a game runs, so both change the HUD of a running game. The two programs share
+//! nothing but files, which is also what lets a desktop hotkey drive the HUD in any game.
 //!
 //! # Security
 //!
@@ -31,12 +32,20 @@ use std::{
         TcpListener,
         TcpStream, //
     },
-    path::Path,
+    os::unix::fs::OpenOptionsExt,
+    path::{
+        Path,
+        PathBuf, //
+    },
     process::{
         Command,
         ExitCode, //
     },
-    time::Duration,
+    thread,
+    time::{
+        Duration,
+        Instant, //
+    },
 };
 
 /// The page, compiled into the command so that it is a single file to install.
@@ -53,11 +62,21 @@ const MAX_BODY: usize = 64 * 1024;
 /// How long a connection may take to send its request. Browsers open connections they never use.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long the server keeps running after the last request. A page that is open asks for
+/// nothing while it is idle, so this is how long a forgotten server lingers.
+const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How often the server checks for a connection and for having been idle too long.
+const ACCEPT_PERIOD: Duration = Duration::from_millis(100);
+
+/// Names the program that opens the settings page, in place of the system's default browser.
+const BROWSER_VARIABLE: &str = "FRAMETRACE_BROWSER";
+
 const USAGE: &str = "\
 Usage: frametrace <command>
 
 Commands:
-  settings [--no-browser]   Serve the settings page on this machine and open it in a browser
+  settings [--no-browser]   Open the settings page, starting its server if none is running
+  toggle                    Hide the HUD in running games, or show it again
   path                      Print where the settings file is expected
 ";
 
@@ -68,6 +87,7 @@ fn main() -> ExitCode {
     let command = env::args().nth(1);
     let result = match command.as_deref() {
         Some("settings") => serve(env::args().nth(2).as_deref() != Some(NO_BROWSER)),
+        Some("toggle") => toggle(),
         Some("path") => settings_file().map(|file| println!("{}", file.display())),
         _ => {
             eprint!("{USAGE}");
@@ -85,23 +105,88 @@ fn main() -> ExitCode {
 }
 
 /// Returns where the settings file is expected.
-fn settings_file() -> io::Result<std::path::PathBuf> {
+fn settings_file() -> io::Result<PathBuf> {
     paths::settings_file()
         .ok_or_else(|| io::Error::other("neither HOME nor XDG_CONFIG_HOME is set"))
 }
 
-/// Serves the settings page until the process is interrupted.
+/// Hides the HUD if it is shown and shows it if it is hidden, in every running game.
+///
+/// The switch is a marker file that the layer looks for a few times a second. A hotkey that runs
+/// this command therefore works in any game, without the layer having to read the keyboard.
+fn toggle() -> io::Result<()> {
+    let marker = paths::hidden_marker()
+        .ok_or_else(|| io::Error::other("neither HOME nor XDG_CONFIG_HOME is set"))?;
+
+    if marker.exists() {
+        fs::remove_file(&marker)?;
+        println!("The HUD is shown.");
+    } else {
+        if let Some(directory) = marker.parent() {
+            fs::create_dir_all(directory)?;
+        }
+        fs::write(&marker, "")?;
+        println!("The HUD is hidden.");
+    }
+    Ok(())
+}
+
+/// Returns the file a running server leaves its address in, for the next `frametrace settings`.
+///
+/// It lives in the user's runtime directory, which only the user can read and which is emptied
+/// at logout. Without that directory, every call starts a server of its own.
+fn address_file() -> Option<PathBuf> {
+    let runtime = env::var_os("XDG_RUNTIME_DIR").filter(|directory| !directory.is_empty())?;
+    Some(PathBuf::from(runtime).join("frametrace-settings"))
+}
+
+/// Returns the address of a settings server that is already running and answers, if there is one.
+fn running_server() -> Option<String> {
+    let address = fs::read_to_string(address_file()?).ok()?;
+    let (host, token) = address.trim().strip_prefix("http://")?.split_once("/#")?;
+
+    let mut stream = TcpStream::connect(host).ok()?;
+    stream.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
+    write!(
+        stream,
+        "GET /api/path HTTP/1.1\r\nHost: {host}\r\n{TOKEN_HEADER}: {token}\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+
+    answer
+        .starts_with("HTTP/1.1 200")
+        .then(|| address.trim().to_owned())
+}
+
+/// Opens the settings page, served by a server that is already running or by a new one.
+///
+/// A new server runs until it has been idle for [`IDLE_LIMIT`] or the process is interrupted.
 fn serve(open_browser: bool) -> io::Result<()> {
+    if let Some(address) = running_server() {
+        println!("Settings page: {address}");
+        if open_browser {
+            open_in_browser(&address);
+        }
+        return Ok(());
+    }
+
     let file = settings_file()?;
     let token = new_token()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     // The token sits after the `#`, which a browser does not send to any server or log.
     let address = format!("http://127.0.0.1:{port}/#{token}");
 
+    if let Some(address_file) = address_file() {
+        // Not being able to leave the address only costs the next call a server of its own.
+        let _ = write_private(&address_file, &address);
+    }
     println!("Settings file: {}", file.display());
     println!("Settings page: {address}");
-    println!("Press Ctrl+C to stop.");
+    println!("Press Ctrl+C to stop. The server stops by itself after half an hour without use.");
     if open_browser {
         open_in_browser(&address);
     }
@@ -111,11 +196,40 @@ fn serve(open_browser: bool) -> io::Result<()> {
         token: &token,
         hosts: [format!("127.0.0.1:{port}"), format!("localhost:{port}")],
     };
-    for stream in listener.incoming().flatten() {
-        // One bad connection must not end the server, and there is nobody to report it to.
-        let _ = server.handle(stream);
+    let mut last_request = Instant::now();
+    while last_request.elapsed() < IDLE_LIMIT {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                last_request = Instant::now();
+                // One bad connection must not end the server, and there is nobody to report it
+                // to. Some systems hand the listener's non-blocking mode on to the connection.
+                let _ = stream
+                    .set_nonblocking(false)
+                    .and_then(|()| server.handle(stream));
+            }
+            Err(_) => thread::sleep(ACCEPT_PERIOD),
+        }
+    }
+
+    if let Some(address_file) = address_file() {
+        let _ = fs::remove_file(address_file);
     }
     Ok(())
+}
+
+/// Writes `text` to `path` in a file only the user can read. The address holds the token.
+fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    /// Read and write for the owner, nothing for anyone else.
+    const OWNER_ONLY: u32 = 0o600;
+
+    // Removing first makes sure the mode below applies, which it only does to a new file.
+    let _ = fs::remove_file(path);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(OWNER_ONLY)
+        .open(path)?
+        .write_all(text.as_bytes())
 }
 
 /// Returns a token nobody can guess: random bytes from the kernel, as hexadecimal digits.
@@ -125,13 +239,15 @@ fn new_token() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Opens `address` in the user's browser. If that fails, the address is printed already.
+/// Opens `address` in the user's browser, or in the program [`BROWSER_VARIABLE`] names. If that
+/// fails, the address is printed already.
 fn open_in_browser(address: &str) {
-    let opener = if cfg!(target_os = "macos") {
+    let default = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
+    let opener = env::var_os(BROWSER_VARIABLE).unwrap_or_else(|| default.into());
     let _ = Command::new(opener).arg(address).spawn();
 }
 

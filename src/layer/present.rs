@@ -180,13 +180,21 @@ pub(super) unsafe extern "system" fn queue_present(
                 now,
             )
         });
-        // Time the HUD spent creating its resources is the layer's, not the game's.
-        if presenter
+        // Time the HUD spent creating its resources is the layer's, not the game's. It is also
+        // a one-off, so it stays out of the layer's own per-frame figures.
+        let did_setup = presenter
             .overlay
             .as_mut()
-            .is_some_and(Overlay::take_did_setup)
-        {
+            .is_some_and(Overlay::take_did_setup);
+        if did_setup {
             presenter.stats.discard_running_interval();
+        }
+        // Everything the layer does per frame, except waiting for the limiter, lies between the
+        // clock read at the top and this one.
+        if let Some(own_time) = presenter.own_time.as_mut()
+            && !did_setup
+        {
+            own_time.record(now.elapsed());
         }
         drawn
     };

@@ -323,7 +323,19 @@ impl Game {
 #[derive(Clone, Debug)]
 pub(crate) struct Source {
     file: Option<PathBuf>,
+    /// The file whose existence hides the HUD. See `paths::hidden_marker`.
+    hidden_marker: Option<PathBuf>,
     game: Game,
+}
+
+/// What the settings looked like on disk at one moment. Two stamps that differ mean the settings
+/// are worth loading again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    /// When the settings file was last written, if it exists.
+    modified: Option<SystemTime>,
+    /// Whether the marker that hides the HUD exists.
+    hidden: bool,
 }
 
 impl Source {
@@ -331,18 +343,32 @@ impl Source {
     pub(crate) fn current() -> Self {
         Self {
             file: paths::settings_file(),
+            hidden_marker: paths::hidden_marker(),
             game: Game::current(),
         }
     }
 
-    /// Returns when the settings file was last written, or `None` if there is none.
-    ///
-    /// A change in the answer means the settings are worth loading again.
-    pub(crate) fn modified(&self) -> Option<SystemTime> {
-        fs::metadata(self.file.as_ref()?).ok()?.modified().ok()
+    /// Returns the state of the settings on disk, which costs two `stat` calls and no read.
+    pub(crate) fn stamp(&self) -> Stamp {
+        let modified = self
+            .file
+            .as_ref()
+            .and_then(|file| fs::metadata(file).ok()?.modified().ok());
+
+        Stamp {
+            modified,
+            hidden: self.is_hidden(),
+        }
     }
 
-    /// Reads the settings file and the environment. A missing file means default settings.
+    fn is_hidden(&self) -> bool {
+        self.hidden_marker
+            .as_ref()
+            .is_some_and(|marker| marker.exists())
+    }
+
+    /// Reads the settings file, the marker and the environment. A missing file means default
+    /// settings.
     ///
     /// Performs file I/O, so it must stay off the presentation path.
     pub(crate) fn load(&self) -> Config {
@@ -352,7 +378,11 @@ impl Source {
             .and_then(|file| fs::read_to_string(file).ok())
             .map_or_else(Config::default, |text| Config::parse(&text, &self.game));
 
-        if env::var_os(OVERLAY_VARIABLE).is_some_and(|value| value == OVERLAY_OFF) {
+        // Two switches outside the file turn the HUD off: the environment, for one launch, and
+        // the marker that `frametrace toggle` flips, for a hotkey.
+        let off_by_environment =
+            env::var_os(OVERLAY_VARIABLE).is_some_and(|value| value == OVERLAY_OFF);
+        if off_by_environment || self.is_hidden() {
             config.overlay = false;
         }
         config

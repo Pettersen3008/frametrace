@@ -62,6 +62,12 @@ use registry::{
 /// nothing newer.
 const INTERFACE_VERSION: u32 = 2;
 
+/// Setting this environment variable to anything but [`PROFILE_OFF`] makes the layer time its
+/// own work in every present and print the result with the summary.
+const PROFILE_VARIABLE: &str = "FRAMETRACE_PROFILE";
+/// The value of [`PROFILE_VARIABLE`] that leaves profiling off.
+const PROFILE_OFF: &str = "0";
+
 /// The most characters of an engine name the HUD shows.
 const ENGINE_NAME_LIMIT: usize = 16;
 
@@ -475,11 +481,22 @@ unsafe extern "system" fn create_device(
         Overlay::new(gpu, graphics_families, engine, background.latest())
     });
 
-    registry::lock()
-        .devices
-        .insert(key, Arc::new(DeviceState::new(next, overlay, background)));
+    registry::lock().devices.insert(
+        key,
+        Arc::new(DeviceState::new(
+            next,
+            overlay,
+            background,
+            profile_wanted(),
+        )),
+    );
 
     result
+}
+
+/// Returns whether the user asked the layer to time its own work.
+fn profile_wanted() -> bool {
+    std::env::var_os(PROFILE_VARIABLE).is_some_and(|value| value != PROFILE_OFF)
 }
 
 /// Gathers what the overlay needs from the instance and the new device: access to the device,
@@ -614,6 +631,9 @@ unsafe extern "system" fn destroy_device(
             unsafe { overlay.destroy() };
         }
         report::print(presenter.stats.session());
+        if let Some(own_time) = presenter.own_time.as_deref() {
+            report::print_own_time(own_time);
+        }
     }
     // The thread has to be gone before the loader can unload this library.
     state.background.stop();

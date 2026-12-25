@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-//! Where the settings file lives.
+//! Where the settings live.
 //!
 //! The layer and the `frametrace` command are separate programs that must agree on this, so both
 //! compile this one file.
@@ -27,4 +27,13 @@ pub(crate) fn settings_file() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?;
     Some(directory.join("frametrace").join("frametrace.toml"))
+}
+
+/// Returns the marker file that hides the HUD while it exists: `hidden`, next to the settings
+/// file.
+///
+/// Hiding is a switch that a hotkey flips many times a session. Keeping it out of the settings
+/// file means flipping it never rewrites what the user wrote there.
+pub(crate) fn hidden_marker() -> Option<PathBuf> {
+    Some(settings_file()?.with_file_name("hidden"))
 }
