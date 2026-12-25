@@ -27,6 +27,7 @@ const POLL_WINDOW: Duration = Duration::from_micros(200);
 /// Paces frames to one every `period`.
 #[derive(Debug)]
 pub(crate) struct Limiter {
+    frames_per_second: u32,
     period: Duration,
     /// When the previous frame was allowed to start.
     previous_start: Option<Instant>,
@@ -38,9 +39,15 @@ impl Limiter {
         let period = Duration::from_secs(1).checked_div(frames_per_second)?;
 
         Some(Self {
+            frames_per_second,
             period,
             previous_start: None,
         })
+    }
+
+    /// Returns the frame rate this limiter holds.
+    pub(crate) fn frames_per_second(&self) -> u32 {
+        self.frames_per_second
     }
 
     /// Returns when the next frame may start, given that the previous one was presented by `now`.
@@ -77,6 +84,7 @@ mod tests {
 
     fn limiter() -> Limiter {
         Limiter {
+            frames_per_second: 500,
             period: PERIOD,
             previous_start: None,
         }

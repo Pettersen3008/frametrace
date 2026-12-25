@@ -1,7 +1,7 @@
 # FrameTrace
 
 A Vulkan layer for Linux that measures frame pacing in games, draws it on screen and can cap the
-frame rate. It works in native Vulkan games and in Windows games that run through Proton and
+frame rate, with a settings page that changes the HUD while the game runs. It works in native Vulkan games and in Windows games that run through Proton and
 DXVK. It is written in Rust, with one dependency.
 
 ![The Standard preset: frame rate, frame-time graph, lows, hardware load and the latest spike](docs/standard.png)
@@ -25,6 +25,8 @@ Early. Everything below is built and tested as far as it can be without the targ
 - The tests exercise the layer against a fake Vulkan loader and pass under Miri.
 - The HUD has run on one driver (MoltenVK) with the Vulkan validation layers, which report
   nothing from the layer.
+- The settings page has been rendered in Chrome and its server checked against requests without
+  its token, with a wrong token and from another host name.
 - **It has not run in a game on Linux yet.** The hardware rows read Linux kernel files and have
   only been tested against sample copies of them.
 
@@ -59,8 +61,9 @@ cd frametrace
 ./scripts/install.sh
 ```
 
-This puts the library in `~/.local/share/frametrace/` and registers it as an implicit Vulkan
-layer in `~/.local/share/vulkan/implicit_layer.d/`. The layer stays off until asked for.
+This puts the library in `~/.local/share/frametrace/`, registers it as an implicit Vulkan layer
+in `~/.local/share/vulkan/implicit_layer.d/`, and puts the `frametrace` command in
+`~/.local/bin/`. The layer stays off until asked for.
 
 ## Use
 
@@ -74,8 +77,22 @@ In Steam, set the launch options of a game to `FRAMETRACE=1 %command%`.
 
 ## Settings
 
-The layer reads `~/.config/frametrace/frametrace.toml` when a game starts, if the file exists.
-Every key is optional:
+```sh
+frametrace settings
+```
+
+This serves a settings page on your machine and opens it in a browser. Saving writes the
+settings file, and a running game picks the change up within a second, so you can adjust the HUD
+while you look at it.
+
+![The settings page](docs/settings.png)
+
+Over SSH, `frametrace settings --no-browser` prints the address instead of opening it.
+
+### The settings file
+
+The page edits `~/.config/frametrace/frametrace.toml`, which you can also write by hand. Every key
+is optional:
 
 ```toml
 [overlay]
@@ -83,9 +100,25 @@ enabled  = true          # false measures without drawing
 preset   = "standard"    # "standard", "compact" or "minimal"
 position = "top-left"    # top-, middle- or bottom- with left, center or right, or "center"
 opacity  = 0.86          # of the HUD's background, 0.0 to 1.0
+metrics  = ["fps", "frametime", "graph", "lows", "p99", "gpu", "cpu", "vram", "present", "spikes"]
 
 [limiter]
 fps = 480                # hold the game to this frame rate, 0 for no limit
+```
+
+`metrics` lists what the HUD shows. Leave a name out and its row is gone.
+
+### Settings for one game
+
+The same sections under `game.<name>` apply to one game and win over the general ones. The name
+is the game's Steam app ID, or the name of its executable:
+
+```toml
+[game.252950.limiter]    # Rocket League
+fps = 240
+
+[game.vkcube.overlay]
+preset = "minimal"
 ```
 
 ### The frame limiter
@@ -108,7 +141,7 @@ Turn off the game's own frame cap and vertical sync when you use it.
 
 ## Overhead
 
-Measuring adds about 45 ns to each `vkQueuePresentKHR` call on an Apple M-series laptop, against
+Measuring adds about 50 ns to each `vkQueuePresentKHR` call on an Apple M-series laptop, against
 a budget of 1 µs:
 
 ```sh
@@ -116,7 +149,7 @@ cargo test --release -- --ignored --nocapture present_hook_overhead
 ```
 
 Drawing the HUD adds one small command buffer and one queue submission per frame. Hardware
-figures are read on a background thread, once a second. What the HUD costs in a game has not
+figures and the settings file are read on a background thread, once a second. What the HUD costs in a game has not
 been measured yet, so measure on the machine you play on before quoting a number.
 
 ## Development
@@ -126,9 +159,12 @@ src/lib.rs            The exported entry point and the crate overview.
 src/layer/            The loader interface and the command hooks.
 src/metrics/          Allocation-free frame-time statistics.
 src/overlay/          The HUD: layout, glyphs and the Vulkan renderer.
-src/telemetry.rs      GPU and CPU figures, sampled on a background thread.
+src/background.rs     The thread that reads files while a game runs.
+src/telemetry.rs      GPU and CPU figures.
 src/limiter.rs        The frame limiter.
-src/config.rs         The settings file.
+src/config.rs         The settings file, as the layer reads it.
+src/bin/frametrace.rs The `frametrace` command and its settings server.
+settings/             The settings page, and a test of how it reads and writes the file.
 src/report.rs         The end-of-session summary.
 shaders/              The HUD's shaders, as GLSL and as compiled SPIR-V.
 assets/               The glyph atlas, baked from the Geist fonts.

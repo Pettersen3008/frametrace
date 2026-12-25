@@ -1,0 +1,370 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FrameTrace settings</title>
+<style>
+:root { --bg: #0B0D0F; --card: #121417; --line: rgba(255,255,255,0.07); --text: #EDEFF2;
+  --muted: #A1A8B1; --dim: #7C848E; --alert: #FF8A3D; --focus: #7FB2FF;
+  --sans: Geist, Inter, system-ui, sans-serif; --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 var(--sans); font-variant-numeric: tabular-nums; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 32px; border-bottom: 1px solid var(--line); }
+header h1 { margin: 0; font-size: 14px; font-weight: 600; }
+header .slash { color: #4A5058; }
+select { height: 36px; padding: 0 10px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.12); background: var(--card); }
+.spacer { flex: 1; }
+.button { height: 36px; padding: 0 14px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.12); background: transparent; }
+.button.primary { border: 0; background: var(--text); color: var(--bg); font-weight: 600; }
+.button:disabled { opacity: 0.45; cursor: default; }
+main { display: flex; flex-wrap: wrap; gap: 32px; padding: 32px; max-width: 1280px; margin: 0 auto; }
+.column { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+aside { flex: 1 1 448px; max-width: 448px; display: flex; flex-direction: column; gap: 12px; }
+.card { border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
+.card h2 { margin: 0; padding: 14px 18px; font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; }
+.card h2 span { font-weight: 400; font-size: 12px; color: var(--dim); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 14px 18px; border-top: 1px solid var(--line); }
+.row .about { flex: 1 1 200px; display: flex; flex-direction: column; gap: 3px; }
+.row .about label, .row .about b { font-weight: 500; }
+.row .about small { font-size: 12px; color: var(--dim); }
+.value { width: 44px; text-align: right; font-family: var(--mono); color: var(--muted); }
+input[type=range] { width: 220px; accent-color: var(--text); }
+.segments { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); }
+.segments button { height: 44px; padding: 0 14px; border-radius: 6px; border: 0; background: transparent; color: var(--muted); font-weight: 500; }
+.segments button[aria-pressed=true] { background: #23272C; color: var(--text); }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); border-top: 1px solid var(--line); }
+.metrics button { height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 18px; border: 0;
+  border-bottom: 1px solid rgba(255,255,255,0.05); background: transparent; color: var(--muted); text-align: left; }
+.metrics button[aria-pressed=true] { color: var(--text); }
+.switch { position: relative; width: 30px; height: 18px; flex: none; border-radius: 9px; background: #2A2F35; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 6px; background: var(--dim); }
+[aria-pressed=true] > .switch { background: var(--text); }
+[aria-pressed=true] > .switch::after { left: 15px; background: var(--bg); }
+.toggle { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 4px; border: 0; background: transparent; }
+.number { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; border-radius: 7px; background: var(--bg); border: 1px solid rgba(255,255,255,0.1); }
+.number input { width: 64px; background: transparent; border: 0; font-family: var(--mono); font-size: 14px; text-align: right; }
+.number span { font-size: 12px; color: var(--dim); }
+aside h2 { margin: 0; font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; align-items: baseline; }
+aside h2 span { font-weight: 400; font-size: 12px; color: var(--dim); }
+.screen { position: relative; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: #15191D; border: 1px solid var(--line); }
+.zones { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
+.zones button { border: 0; border-right: 1px dashed rgba(255,255,255,0.06); border-bottom: 1px dashed rgba(255,255,255,0.06); background: transparent; }
+.zones button:hover { background: rgba(255,255,255,0.05); }
+.zones button[aria-pressed=true] { background: rgba(255,255,255,0.04); }
+.hud { position: absolute; transform-origin: top left; pointer-events: none; font-family: var(--sans); color: var(--text);
+  border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); }
+.hud.standard { width: 296px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.hud.strip { display: flex; align-items: baseline; white-space: nowrap; border-radius: 6px; }
+.hud.compact { gap: 16px; padding: 8px 14px; } .hud.minimal { gap: 6px; padding: 7px 11px; }
+.hud .line { display: flex; justify-content: space-between; align-items: baseline; }
+.hud .mono { font-family: var(--mono); } .hud .dim { color: var(--dim); } .hud .muted { color: var(--muted); }
+.hud .small { font-size: 10px; } .hud .rule { padding-top: 12px; border-top: 1px solid var(--line); }
+.hud .big { font: 500 40px/1 var(--mono); letter-spacing: -0.04em; }
+.hud .cells { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.hud .cell { display: flex; flex-direction: column; gap: 3px; }
+.hud .bar { flex: 1; height: 2px; border-radius: 1px; background: rgba(255,255,255,0.1); position: relative; }
+.hud .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 1px; background: var(--muted); }
+.hud .hw { display: flex; align-items: center; gap: 10px; }
+.hud .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--alert); display: inline-block; margin-right: 12px; }
+[hidden] { display: none !important; }
+.note { font-size: 12px; color: var(--dim); margin: 0; }
+pre { margin: 0; padding: 14px 16px; font: 12px/1.65 var(--mono); color: var(--muted); white-space: pre-wrap; word-break: break-word; }
+.file { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 12px; }
+.file span { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#status { font-size: 12px; color: var(--muted); min-height: 17px; }
+#status.error { color: var(--alert); }
+</style>
+</head>
+<body>
+<header>
+  <h1>FrameTrace</h1><span class="slash" aria-hidden="true">/</span>
+  <label for="profile">Settings for</label>
+  <select id="profile"></select>
+  <button class="button" id="remove" type="button" hidden>Remove this game</button>
+  <span class="spacer"></span>
+  <span id="status" role="status"></span>
+  <button class="button primary" id="save" type="button" disabled>Save</button>
+</header>
+<main>
+  <div class="column">
+    <p class="note" id="scope"></p>
+    <section class="card" aria-labelledby="h-layout">
+      <h2 id="h-layout">Overlay</h2>
+      <div class="row">
+        <div class="about"><b>Show the HUD</b><small>Off still measures, limits and prints the summary.</small></div>
+        <button class="toggle" id="enabled" type="button" aria-label="Show the HUD"><span class="switch"></span></button>
+      </div>
+      <div class="row">
+        <div class="about"><b>Preset</b><small>How much the HUD shows.</small></div>
+        <div class="segments" id="presets" role="group" aria-label="Preset"></div>
+      </div>
+      <div class="row">
+        <div class="about"><label for="opacity">Background</label><small>Opacity of the panel behind the numbers.</small></div>
+        <input id="opacity" type="range" min="0" max="100" step="1">
+        <span class="value" id="opacity-value"></span>
+      </div>
+    </section>
+    <section class="card" aria-labelledby="h-metrics">
+      <h2 id="h-metrics">Metrics <span id="metric-count"></span></h2>
+      <div class="metrics" id="metrics"></div>
+    </section>
+    <section class="card" aria-labelledby="h-limiter">
+      <h2 id="h-limiter">Limiter</h2>
+      <div class="row">
+        <div class="about"><label for="fps">Frame limit</label><small>Twice the refresh rate keeps latency low on a 240 Hz display. 0 turns it off.</small></div>
+        <div class="number"><input id="fps" type="number" min="0" max="2000" step="1"><span>FPS</span></div>
+      </div>
+    </section>
+  </div>
+  <aside aria-label="Placement and file">
+    <h2>Placement <span>Click a zone to move the HUD</span></h2>
+    <div class="screen">
+      <div class="hud" id="hud"></div>
+      <div class="zones" id="zones"></div>
+    </div>
+    <p class="note">The HUD is enlarged here. In a 1440p game the full panel is about an eighth of the screen's width.</p>
+    <section class="card" aria-label="Settings file">
+      <div class="file"><b>frametrace.toml</b><span id="path"></span></div>
+      <pre id="toml"></pre>
+    </section>
+    <p class="note">Saving rewrites the file, so comments and keys this page does not know are lost. A running game picks up the change within a second.</p>
+  </aside>
+</main>
+<script>
+"use strict";
+const METRICS = [["fps", "FPS"], ["frametime", "Frame time"], ["graph", "Frame-time graph"], ["lows", "1% and 0.1% lows"],
+  ["p99", "P99 frame time"], ["gpu", "GPU load and temperature"], ["cpu", "CPU load and temperature"], ["vram", "Video memory"],
+  ["present", "Present mode and engine"], ["spikes", "Latest spike"]];
+const PRESETS = ["minimal", "compact", "standard"];
+const POSITIONS = ["top-left", "top-center", "top-right", "middle-left", "center", "middle-right", "bottom-left", "bottom-center", "bottom-right"];
+const DEFAULTS = { enabled: true, preset: "standard", position: "top-left", opacity: 0.86, metrics: METRICS.map(([name]) => name), fps: 0 };
+// Which section of the file each setting lives in, in the order the file lists them.
+const SECTIONS = { overlay: ["enabled", "preset", "position", "opacity", "metrics"], limiter: ["fps"] };
+const GAME_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+// Reads one value of the file. Returns undefined for a value the setting cannot take.
+function readValue(key, raw) {
+  const text = raw.replace(/^"|"$/g, "");
+  switch (key) {
+    case "enabled": return text === "true" ? true : text === "false" ? false : undefined;
+    case "preset": return PRESETS.includes(text) ? text : undefined;
+    case "position": return POSITIONS.includes(text) ? text : undefined;
+    case "opacity": { const n = Number(text); return text !== "" && Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : undefined; }
+    case "fps": return /^\d+$/.test(text) ? Math.min(2000, Number(text)) : undefined;
+    case "metrics": {
+      if (!/^\[.*\]$/.test(raw)) return undefined;
+      const names = raw.slice(1, -1).split(",").map((name) => name.trim().replace(/^"|"$/g, ""));
+      return METRICS.map(([name]) => name).filter((name) => names.includes(name));
+    }
+    default: return undefined;
+  }
+}
+
+// Reads the text of a settings file into the settings for all games and the ones per game.
+function parse(text) {
+  const state = { global: { ...DEFAULTS }, games: {} };
+  let target = null, section = null;
+  for (const line of text.split("\n")) {
+    const clean = line.split("#")[0].trim();
+    const header = clean.match(/^\[([^\]"]+)\]$/);
+    if (header) {
+      const parts = header[1].trim().split(".");
+      if (parts.length === 1) { target = state.global; section = parts[0]; }
+      else if (parts.length === 3 && parts[0] === "game" && GAME_NAME.test(parts[1])) {
+        target = state.games[parts[1]] ??= {}; section = parts[2];
+      } else { target = null; }
+      continue;
+    }
+    const at = clean.indexOf("=");
+    if (at < 0 || !target) continue;
+    const key = clean.slice(0, at).trim();
+    if (!(SECTIONS[section] ?? []).includes(key)) continue;
+    const value = readValue(key, clean.slice(at + 1).trim());
+    if (value !== undefined) target[key] = value;
+  }
+  return state;
+}
+
+function writeValue(key, value) {
+  if (key === "metrics") return "[" + value.map((name) => `"${name}"`).join(", ") + "]";
+  if (key === "opacity") return value.toFixed(2);
+  return typeof value === "string" ? `"${value}"` : String(value);
+}
+
+// Writes the settings as the text of a settings file.
+function serialize(state) {
+  const blocks = [];
+  const block = (name, settings, keys) => {
+    const present = keys.filter((key) => settings[key] !== undefined);
+    if (present.length === 0) return;
+    const width = Math.max(...present.map((key) => key.length));
+    blocks.push(`[${name}]\n` + present.map((key) => `${key.padEnd(width)} = ${writeValue(key, settings[key])}`).join("\n"));
+  };
+  for (const [section, keys] of Object.entries(SECTIONS)) block(section, state.global, keys);
+  for (const game of Object.keys(state.games).sort()) {
+    for (const [section, keys] of Object.entries(SECTIONS)) block(`game.${game}.${section}`, state.games[game], keys);
+  }
+  return blocks.join("\n\n") + "\n";
+}
+
+// Everything below needs a page. `globalThis.document` is missing when the functions above are tested.
+if (globalThis.document) {
+  const $ = (id) => document.getElementById(id);
+  const token = location.hash.slice(1);
+  let state = parse(""), game = null, saved = serialize(state);
+
+  const effective = () => (game ? { ...state.global, ...state.games[game] } : state.global);
+  const change = (key, value) => { (game ? state.games[game] : state.global)[key] = value; render(); };
+  const api = (path, options = {}) => fetch(path, { ...options, headers: { "X-FrameTrace-Token": token } });
+  const say = (text, isError = false) => { $("status").textContent = text; $("status").classList.toggle("error", isError); };
+  const element = (tag, properties = {}, children = []) => {
+    const node = Object.assign(document.createElement(tag), properties);
+    node.append(...children);
+    return node;
+  };
+
+  // The stand-in for the HUD in the placement preview. Figures are examples.
+  function drawHud(settings) {
+    const hud = $("hud"), on = (name) => settings.metrics.includes(name);
+    const span = (className, text) => element("span", { className, textContent: text });
+    hud.replaceChildren();
+    hud.className = "hud " + (settings.preset === "standard" ? "standard" : "strip " + settings.preset);
+    hud.style.background = `rgba(12, 14, 16, ${settings.opacity})`;
+    if (settings.preset === "minimal") {
+      hud.append(span("mono", "487"), span("small muted", "FPS"));
+    } else if (settings.preset === "compact") {
+      const pair = (value, label, first) => element("span", {}, first ? [span("mono", value), span("small dim", label)] : [span("small dim", label), span("mono", value)]);
+      if (on("fps")) hud.append(pair("487", " FPS", true));
+      if (on("frametime")) hud.append(pair("2.05", " ms", true));
+      if (on("lows")) hud.append(pair("341", " 1% low", true));
+      if (on("gpu")) hud.append(pair("74%", "GPU ", false));
+      if (on("cpu")) hud.append(pair("32%", "CPU ", false));
+    } else {
+      const line = (...children) => element("div", { className: "line" }, children);
+      hud.append(line(span("small muted", "FRAMETRACE"), span("small mono dim", "2560\u00d71440")));
+      if (on("fps") || on("frametime")) hud.append(line(
+        on("fps") ? element("span", {}, [span("big", "487"), span("small muted", " FPS")]) : span("", ""),
+        on("frametime") ? span("mono", "2.05 ms") : span("", "")));
+      if (on("graph")) hud.append(element("div", { style: "height: 40px; border-bottom: 1px solid rgba(255,255,255,0.1); background: linear-gradient(transparent 24px, rgba(237,239,242,0.9) 24px, rgba(237,239,242,0.9) 25px, transparent 25px)" }));
+      if (on("lows") || on("p99")) {
+        const cell = (label, value) => element("div", { className: "cell" }, [span("small dim", label), span("mono", value)]);
+        const cells = element("div", { className: "cells" });
+        if (on("lows")) cells.append(cell("1% low", "341"), cell("0.1% low", "286"));
+        if (on("p99")) cells.append(cell("P99", "2.93 ms"));
+        hud.append(cells);
+      }
+      const rows = [["gpu", "GPU", 74, "74%  58\u00b0C"], ["cpu", "CPU", 32, "32%  62\u00b0C"], ["vram", "VRAM", 24, "3.8 / 16 GB"]].filter(([name]) => on(name));
+      if (rows.length > 0) {
+        const block = element("div", { className: "rule", style: "display: flex; flex-direction: column; gap: 8px" });
+        for (const [, label, percent, value] of rows) {
+          const bar = element("span", { className: "bar" }, [element("i", { style: `width: ${percent}%` })]);
+          block.append(element("div", { className: "hw" }, [element("span", { className: "small dim", style: "width: 34px", textContent: label }), bar, span("mono", value)]));
+        }
+        hud.append(block);
+      }
+      if (on("spikes")) hud.append(element("div", { className: "line rule" }, [element("span", {}, [span("dot", ""), span("mono", "23.4 ms")]), span("small mono dim", "0.8 s ago")]));
+      if (on("present")) hud.append(line(span("small mono dim", "Immediate"), span("small mono dim", "DXVK 2.7")));
+    }
+    // Half size, a margin from the edges, anchored like the real HUD.
+    const [vertical, horizontal] = settings.position === "center" ? ["middle", "center"] : settings.position.split("-");
+    const place = { left: "auto", right: "auto", top: "auto", bottom: "auto" };
+    const shift = ["0", "0"];
+    if (horizontal === "center") { place.left = "50%"; shift[0] = "-50%"; } else { place[horizontal] = "10px"; }
+    if (vertical === "middle") { place.top = "50%"; shift[1] = "-50%"; } else { place[vertical] = "10px"; }
+    Object.assign(hud.style, place, { transform: `translate(${shift[0]}, ${shift[1]}) scale(0.5)`,
+      transformOrigin: `${horizontal} ${vertical === "middle" ? "center" : vertical}` });
+    hud.hidden = !settings.enabled;
+  }
+
+  function render() {
+    const settings = effective(), text = serialize(state);
+    $("enabled").setAttribute("aria-pressed", settings.enabled);
+    $("opacity").value = Math.round(settings.opacity * 100);
+    $("opacity-value").textContent = Math.round(settings.opacity * 100) + "%";
+    if (document.activeElement !== $("fps")) $("fps").value = settings.fps;
+    for (const button of $("presets").children) button.setAttribute("aria-pressed", button.dataset.value === settings.preset);
+    for (const button of $("zones").children) button.setAttribute("aria-pressed", button.dataset.value === settings.position);
+    for (const button of $("metrics").children) button.setAttribute("aria-pressed", settings.metrics.includes(button.dataset.value));
+    $("metric-count").textContent = `${settings.metrics.length} of ${METRICS.length} shown`;
+    $("scope").textContent = game
+      ? `These settings apply to ${game} only. What you do not change here follows All games.`
+      : "These settings apply to every game without settings of its own.";
+    $("remove").hidden = !game;
+    $("toml").textContent = text;
+    $("save").disabled = text === saved;
+    drawHud(settings);
+
+    const profile = $("profile");
+    profile.replaceChildren(element("option", { value: "", textContent: "All games" }),
+      ...Object.keys(state.games).sort().map((name) => element("option", { value: name, textContent: name })),
+      element("option", { value: "+", textContent: "Add a game\u2026" }));
+    profile.value = game ?? "";
+  }
+
+  for (const preset of PRESETS) {
+    const button = element("button", { type: "button", textContent: preset[0].toUpperCase() + preset.slice(1) });
+    button.dataset.value = preset;
+    button.addEventListener("click", () => change("preset", preset));
+    $("presets").append(button);
+  }
+  for (const position of POSITIONS) {
+    const button = element("button", { type: "button", ariaLabel: "Place at " + position.replace("-", " ") });
+    button.dataset.value = position;
+    button.addEventListener("click", () => change("position", position));
+    $("zones").append(button);
+  }
+  for (const [name, label] of METRICS) {
+    const button = element("button", { type: "button" }, [element("span", { textContent: label }), element("span", { className: "switch" })]);
+    button.dataset.value = name;
+    button.addEventListener("click", () => {
+      const shown = effective().metrics;
+      change("metrics", METRICS.map(([known]) => known).filter((known) => (known === name) !== shown.includes(known)));
+    });
+    $("metrics").append(button);
+  }
+  $("enabled").addEventListener("click", () => change("enabled", !effective().enabled));
+  $("opacity").addEventListener("input", (event) => change("opacity", Number(event.target.value) / 100));
+  $("fps").addEventListener("input", (event) => {
+    const value = readValue("fps", event.target.value.trim());
+    if (value !== undefined) change("fps", value);
+  });
+  $("profile").addEventListener("change", (event) => {
+    if (event.target.value === "+") {
+      const name = (prompt("Steam app ID or executable name of the game, for example 252950 or vkcube:") ?? "").trim();
+      if (GAME_NAME.test(name)) { state.games[name] ??= {}; game = name; }
+      else if (name) say("A game name may hold letters, digits, - and _ only.", true);
+    } else { game = event.target.value || null; }
+    render();
+  });
+  $("remove").addEventListener("click", () => { delete state.games[game]; game = null; render(); });
+  $("save").addEventListener("click", async () => {
+    const text = serialize(state);
+    try {
+      const response = await api("/api/settings", { method: "PUT", body: text });
+      if (!response.ok) throw new Error(await response.text());
+      saved = text;
+      say("Saved. Running games pick it up within a second.");
+    } catch (error) { say("Could not save: " + error.message, true); }
+    render();
+  });
+
+  (async () => {
+    try {
+      const [path, settings] = await Promise.all([api("/api/path"), api("/api/settings")]);
+      if (!path.ok || !settings.ok) throw new Error("this page was opened without its address from `frametrace settings`");
+      $("path").textContent = await path.text();
+      state = parse(await settings.text());
+      // What the page would write for the file as it is, so that Save lights up only for a change.
+      saved = serialize(state);
+    } catch (error) { say("Could not load the settings: " + error.message, true); }
+    render();
+  })();
+}
+</script>
+</body>
+</html>

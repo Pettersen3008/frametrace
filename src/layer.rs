@@ -31,8 +31,8 @@ use std::sync::Arc;
 use ash::vk;
 
 use crate::{
-    config::Config,
-    limiter::Limiter,
+    background::Background,
+    config::Source,
     overlay::{
         Gpu,
         Overlay, //
@@ -456,33 +456,28 @@ unsafe extern "system" fn create_device(
         }
     };
 
-    let config = Config::load();
-    let overlay = if config.overlay {
-        // SAFETY: `instance` is null or the live instance that owns `physical_device`, the two
-        // function pointers are the next layer's, and `handle` is the device just created.
-        let gpu = unsafe {
-            open_gpu(
-                instance,
-                next_get_instance_proc_addr,
-                physical_device,
-                handle,
-                next_get_device_proc_addr,
-                set_loader_data,
-            )
-        };
-        gpu.map(|(gpu, graphics_families)| Overlay::new(gpu, graphics_families, engine, config))
-    } else {
-        None
+    // SAFETY: `instance` is null or the live instance that owns `physical_device`, the two
+    // function pointers are the next layer's, and `handle` is the device just created.
+    let gpu = unsafe {
+        open_gpu(
+            instance,
+            next_get_instance_proc_addr,
+            physical_device,
+            handle,
+            next_get_device_proc_addr,
+            set_loader_data,
+        )
     };
+    let background = Background::start(Source::current(), gpu.as_ref().map(|(gpu, _)| gpu.id));
+    // The overlay exists even while the settings turn the HUD off, so that turning it on in the
+    // settings file takes effect in a running game.
+    let overlay = gpu.map(|(gpu, graphics_families)| {
+        Overlay::new(gpu, graphics_families, engine, background.latest())
+    });
 
-    registry::lock().devices.insert(
-        key,
-        Arc::new(DeviceState::new(
-            next,
-            overlay,
-            Limiter::new(config.frame_limit),
-        )),
-    );
+    registry::lock()
+        .devices
+        .insert(key, Arc::new(DeviceState::new(next, overlay, background)));
 
     result
 }
@@ -620,6 +615,8 @@ unsafe extern "system" fn destroy_device(
         }
         report::print(presenter.stats.session());
     }
+    // The thread has to be gone before the loader can unload this library.
+    state.background.stop();
 
     // SAFETY: `state` holds the next layer's `vkGetDeviceProcAddr` for this device.
     let next_destroy =

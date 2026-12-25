@@ -18,6 +18,7 @@ use ash::vk::{
 };
 
 use crate::{
+    background::Background,
     limiter::Limiter,
     metrics::FrameStats,
     overlay::Overlay, //
@@ -106,26 +107,25 @@ pub(super) struct Presenter {
 pub(super) struct DeviceState {
     /// The commands of the layer below. Fixed once the device exists.
     pub(super) next: NextDevice,
+    /// The thread that keeps the settings and the hardware figures up to date.
+    pub(super) background: Background,
     presenter: Mutex<Presenter>,
-    /// The frame limiter, if the user set a frame rate. It has a lock of its own so that waiting
-    /// for the next frame never holds up the presenter.
-    limiter: Option<Mutex<Limiter>>,
+    /// The frame limiter, while the settings ask for one. It has a lock of its own so that
+    /// waiting for the next frame never holds up the presenter.
+    limiter: Mutex<Option<Limiter>>,
 }
 
 impl DeviceState {
     /// Creates the state of a new device.
-    pub(super) fn new(
-        next: NextDevice,
-        overlay: Option<Overlay>,
-        limiter: Option<Limiter>,
-    ) -> Self {
+    pub(super) fn new(next: NextDevice, overlay: Option<Overlay>, background: Background) -> Self {
         Self {
-            limiter: limiter.map(Mutex::new),
             next,
+            background,
             presenter: Mutex::new(Presenter {
                 stats: FrameStats::new(),
                 overlay,
             }),
+            limiter: Mutex::new(None),
         }
     }
 
@@ -140,20 +140,26 @@ impl DeviceState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
-}
 
-impl DeviceState {
     /// Returns when the next frame may start, given that a frame has just been presented.
     ///
-    /// Returns `None` if the frame rate is not limited, without reading the clock.
+    /// Returns `None` if the frame rate is not limited, without locking or reading the clock.
     #[inline]
     pub(super) fn next_frame_start(&self) -> Option<Instant> {
-        let mut limiter = self
-            .limiter
-            .as_ref()?
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Some(limiter.next_start(Instant::now()))
+        let frame_limit = self.background.frame_limit();
+        if frame_limit == 0 {
+            return None;
+        }
+
+        let mut limiter = self.limiter.lock().unwrap_or_else(PoisonError::into_inner);
+        // The settings can change while the game runs, and the limiter follows them.
+        if limiter
+            .as_ref()
+            .is_none_or(|limiter| limiter.frames_per_second() != frame_limit)
+        {
+            *limiter = Limiter::new(frame_limit);
+        }
+        Some(limiter.as_mut()?.next_start(Instant::now()))
     }
 }
 

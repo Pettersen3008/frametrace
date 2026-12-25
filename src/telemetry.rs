@@ -3,7 +3,7 @@
 //! Hardware telemetry: how busy and how warm the GPU and the CPU are.
 //!
 //! The figures come from files the Linux kernel exposes under `/sys` and `/proc`. Reading them
-//! blocks, sometimes for a while, so a background thread does it once a second and the
+//! blocks, sometimes for a while, so the background thread does it (see `background`) and the
 //! presentation path only ever copies the latest reading.
 //!
 //! GPU figures need the `amdgpu` driver. On other drivers and other systems the files are
@@ -17,22 +17,7 @@ use std::{
         Path,
         PathBuf, //
     },
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{
-            AtomicBool,
-            Ordering, //
-        },
-    },
-    thread::{
-        self,
-        JoinHandle, //
-    },
-    time::Duration,
 };
-
-/// How often the hardware is sampled. Load figures are averages over this period.
-const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 
 /// Points the reader at another root than `/`, for tests and for trying the HUD without the
 /// hardware.
@@ -70,80 +55,8 @@ pub(crate) struct Reading {
     pub(crate) vram_total: Option<u64>,
 }
 
-/// What the sampling thread and its owner share.
-struct Shared {
-    stop: AtomicBool,
-    latest: Mutex<Reading>,
-}
-
-/// A running sampler. Dropping it stops and joins the thread.
-pub(crate) struct Telemetry {
-    shared: Arc<Shared>,
-    /// Always `Some` until the value is dropped.
-    sampler: Option<JoinHandle<()>>,
-}
-
-impl Telemetry {
-    /// Starts sampling the hardware behind `gpu`.
-    ///
-    /// Returns `None` if the system provides no figure at all, or the thread cannot be started.
-    pub(crate) fn start(gpu: GpuId) -> Option<Self> {
-        let root = env::var_os(ROOT_VARIABLE).map_or_else(|| PathBuf::from("/"), PathBuf::from);
-        let mut sources = Sources::discover(&root, gpu);
-        let first = sources.sample();
-        if first == Reading::default() && sources.cpu_times.is_none() {
-            return None;
-        }
-
-        let shared = Arc::new(Shared {
-            stop: AtomicBool::new(false),
-            latest: Mutex::new(first),
-        });
-        let sampler = thread::Builder::new()
-            .name("frametrace-telemetry".into())
-            .spawn({
-                let shared = Arc::clone(&shared);
-                move || {
-                    while !shared.stop.load(Ordering::Acquire) {
-                        // Parking, unlike sleeping, ends early when the owner wants to stop.
-                        thread::park_timeout(SAMPLE_PERIOD);
-                        let reading = sources.sample();
-                        *shared.latest.lock().unwrap_or_else(PoisonError::into_inner) = reading;
-                    }
-                }
-            })
-            .ok()?;
-
-        Some(Self {
-            shared,
-            sampler: Some(sampler),
-        })
-    }
-
-    /// Returns the latest sample. Never blocks on I/O: the lock only ever guards a copy.
-    pub(crate) fn latest(&self) -> Reading {
-        *self
-            .shared
-            .latest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl Drop for Telemetry {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
-        if let Some(sampler) = self.sampler.take() {
-            sampler.thread().unpark();
-            // The thread must be gone before the Vulkan loader can unload this library. A
-            // sampler that panicked has nothing more to say.
-            let _ = sampler.join();
-        }
-    }
-}
-
 /// The files the figures are read from. A missing file is `None`.
-struct Sources {
+pub(crate) struct Sources {
     gpu_load: Option<PathBuf>,
     gpu_temperature: Option<PathBuf>,
     vram_used: Option<PathBuf>,
@@ -155,14 +68,22 @@ struct Sources {
 }
 
 impl Sources {
-    /// Finds the files for `gpu` and the CPU under `root`.
-    fn discover(root: &Path, gpu: GpuId) -> Self {
-        let card = entries(&root.join("sys/class/drm"))
-            .map(|card| card.join("device"))
-            .find(|device| {
-                read_hex(&device.join("vendor")) == Some(gpu.vendor)
-                    && read_hex(&device.join("device")) == Some(gpu.device)
-            });
+    /// Finds the files for `gpu`, if the device's GPU is known, and for the CPU.
+    pub(crate) fn of_system(gpu: Option<GpuId>) -> Self {
+        let root = env::var_os(ROOT_VARIABLE).map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        Self::discover(&root, gpu)
+    }
+
+    /// Finds the files under `root`.
+    fn discover(root: &Path, gpu: Option<GpuId>) -> Self {
+        let card = gpu.and_then(|gpu| {
+            entries(&root.join("sys/class/drm"))
+                .map(|card| card.join("device"))
+                .find(|device| {
+                    read_hex(&device.join("vendor")) == Some(gpu.vendor)
+                        && read_hex(&device.join("device")) == Some(gpu.device)
+                })
+        });
         let existing = |file: &str| {
             card.as_ref()
                 .map(|card| card.join(file))
@@ -191,8 +112,8 @@ impl Sources {
         }
     }
 
-    /// Reads every figure once.
-    fn sample(&mut self) -> Reading {
+    /// Reads every figure once. Performs file I/O.
+    pub(crate) fn sample(&mut self) -> Reading {
         let times = fs::read_to_string(&self.processor_times)
             .ok()
             .and_then(|text| parse_cpu_times(&text));
@@ -320,7 +241,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "needs the file system")]
     fn given_a_radeon_system_when_sampled_twice_then_every_figure_is_read() {
         let root = fake_system("radeon");
-        let mut sources = Sources::discover(&root, GPU);
+        let mut sources = Sources::discover(&root, Some(GPU));
         let first = sources.sample();
 
         // Between the samples the CPU spends 32 of 100 ticks working.
@@ -351,7 +272,7 @@ mod tests {
             device: 0x2684,
         };
 
-        let reading = Sources::discover(&root, other).sample();
+        let reading = Sources::discover(&root, Some(other)).sample();
         fs::remove_dir_all(&root).unwrap_or_default();
 
         assert_eq!(reading.gpu_load, None);

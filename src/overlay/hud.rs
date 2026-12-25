@@ -40,7 +40,10 @@ use super::{
     },
 };
 use crate::{
-    config::Preset,
+    config::{
+        Metrics,
+        Preset, //
+    },
     metrics::{
         SPIKE_FACTOR,
         Snapshot,
@@ -162,6 +165,8 @@ const BYTES_PER_GIB: f64 = (1_u64 << 30) as f64;
 pub(super) struct Content<'a> {
     /// Which layout to use.
     pub(super) preset: Preset,
+    /// Which figures to show, of the ones the layout has room for.
+    pub(super) metrics: Metrics,
     /// The latest hardware sample. Figures the system does not provide are left out.
     pub(super) hardware: Reading,
     /// The pacing figures, once enough frames have been seen.
@@ -202,20 +207,45 @@ fn standard(geometry: &mut Geometry, content: &Content<'_>) -> [f32; 2] {
         PANEL_BORDER,
     );
 
-    let mut y = PADDING_Y;
-    y = header(geometry, y, content) + SECTION_GAP;
-    y = rate(geometry, y, content.snapshot) + SECTION_GAP;
-    y = graph(geometry, y, content) + SECTION_GAP;
-    y = figures(geometry, y, content.snapshot) + SECTION_GAP;
-    if let Some(bottom) = hardware(geometry, y, content.hardware) {
-        y = bottom + SECTION_GAP;
+    // The header is always shown. Every section the settings ask for starts a gap below the
+    // one above it.
+    let metrics = content.metrics;
+    let mut bottom = header(geometry, PADDING_Y, content);
+    if metrics.intersects(Metrics::FPS.union(Metrics::FRAME_TIME)) {
+        bottom = rate(geometry, bottom + SECTION_GAP, content);
     }
-    y = spike(geometry, y, content.spike) + SECTION_GAP;
-    y = footer(geometry, y, content);
+    if metrics.contains(Metrics::GRAPH) {
+        bottom = graph(geometry, bottom + SECTION_GAP, content);
+    }
+    if metrics.intersects(Metrics::LOWS.union(Metrics::P99)) {
+        bottom = figures(geometry, bottom + SECTION_GAP, content);
+    }
+    if let Some(end) = hardware(geometry, bottom + SECTION_GAP, visible_hardware(content)) {
+        bottom = end;
+    }
+    if metrics.contains(Metrics::SPIKES) {
+        bottom = spike(geometry, bottom + SECTION_GAP, content.spike);
+    }
+    if metrics.contains(Metrics::PRESENT) {
+        bottom = footer(geometry, bottom + SECTION_GAP, content);
+    }
 
-    let size = [PANEL_WIDTH, y + PADDING_Y];
+    let size = [PANEL_WIDTH, bottom + PADDING_Y];
     geometry.resize_first([0.0, 0.0, size[0], size[1]]);
     size
+}
+
+/// Returns the hardware figures with the ones the settings turn off removed.
+fn visible_hardware(content: &Content<'_>) -> Reading {
+    let shown = |metric| content.metrics.contains(metric);
+    let reading = content.hardware;
+
+    Reading {
+        gpu_load: reading.gpu_load.filter(|_| shown(Metrics::GPU)),
+        cpu_load: reading.cpu_load.filter(|_| shown(Metrics::CPU)),
+        vram_used: reading.vram_used.filter(|_| shown(Metrics::VRAM)),
+        ..reading
+    }
 }
 
 /// The smallest preset: the frame rate alone. Returns its size.
@@ -271,14 +301,10 @@ fn compact(geometry: &mut Geometry, content: &Content<'_>) -> [f32; 2] {
             .and_then(|figures| figures.get(index))
             .map_or(UNKNOWN, Label::as_str)
     };
-    let gpu = content
-        .hardware
-        .gpu_load
-        .map(|load| label(format_args!("{load}%")));
-    let cpu = content
-        .hardware
-        .cpu_load
-        .map(|load| label(format_args!("{load}%")));
+    let hardware = visible_hardware(content);
+    let gpu = hardware.gpu_load.map(|load| label(format_args!("{load}%")));
+    let cpu = hardware.cpu_load.map(|load| label(format_args!("{load}%")));
+    let shown = |metric| content.metrics.contains(metric);
     /// Returns the caption and the value of a load figure, if the system provides it.
     fn load<'a>(caption: &'static str, value: &'a Option<Label>) -> Option<[Run<'a>; 2]> {
         let value = value.as_ref()?;
@@ -289,15 +315,15 @@ fn compact(geometry: &mut Geometry, content: &Content<'_>) -> [f32; 2] {
     }
 
     let groups = [
-        Some([
+        shown(Metrics::FPS).then_some([
             Run::new(&MONO_500_16, figure(0), TEXT),
             Run::new(&GEIST_400_10, " FPS", DIM),
         ]),
-        Some([
+        shown(Metrics::FRAME_TIME).then_some([
             Run::new(&MONO_400_13, figure(1), TEXT),
             Run::new(&GEIST_400_10, " ms", DIM),
         ]),
-        Some([
+        shown(Metrics::LOWS).then_some([
             Run::new(&MONO_400_13, figure(2), TEXT),
             Run::new(&GEIST_400_10, " 1% low", DIM),
         ]),
@@ -424,15 +450,16 @@ fn header(geometry: &mut Geometry, top: f32, content: &Content<'_>) -> f32 {
 }
 
 /// The frame rate and the frame time. Returns the bottom edge of the section.
-fn rate(geometry: &mut Geometry, top: f32, snapshot: Option<Snapshot>) -> f32 {
+fn rate(geometry: &mut Geometry, top: f32, content: &Content<'_>) -> f32 {
     // The three texts share a baseline, and the frame rate's line box is the tallest.
     let baseline = top + MONO_500_40.baseline_in(RATE_LINE_HEIGHT);
+    let Some(snapshot) = content.snapshot else {
+        return top + RATE_LINE_HEIGHT;
+    };
+    let frame_time = snapshot.frame_time.as_secs_f32();
 
-    if let Some(snapshot) = snapshot {
-        let frame_time = snapshot.frame_time.as_secs_f32();
+    if content.metrics.contains(Metrics::FPS) {
         let frames_per_second = label(format_args!("{:.0}", frame_time.recip()));
-        let milliseconds = label(format_args!("{:.2}", frame_time * MILLIS_PER_SEC));
-
         let pen = geometry.text(
             &MONO_500_40,
             frames_per_second.as_str(),
@@ -449,7 +476,10 @@ fn rate(geometry: &mut Geometry, top: f32, snapshot: Option<Snapshot>) -> f32 {
             UNIT_SPACING,
             MUTED,
         );
+    }
 
+    if content.metrics.contains(Metrics::FRAME_TIME) {
+        let milliseconds = label(format_args!("{:.2}", frame_time * MILLIS_PER_SEC));
         let unit = " ms";
         let unit_width = MONO_400_11.width(unit, 0.0);
         let value_width = MONO_400_15.width(milliseconds.as_str(), 0.0);
@@ -521,7 +551,7 @@ fn graph(geometry: &mut Geometry, top: f32, content: &Content<'_>) -> f32 {
 }
 
 /// The 1 % low, the 0.1 % low and the 99th percentile. Returns the bottom edge of the section.
-fn figures(geometry: &mut Geometry, top: f32, snapshot: Option<Snapshot>) -> f32 {
+fn figures(geometry: &mut Geometry, top: f32, content: &Content<'_>) -> f32 {
     let caption_line = GEIST_400_10.line_height();
     let value_line = MONO_400_13.line_height();
     let caption_baseline = top + GEIST_400_10.baseline_in(caption_line);
@@ -531,7 +561,7 @@ fn figures(geometry: &mut Geometry, top: f32, snapshot: Option<Snapshot>) -> f32
     let gaps = FIGURE_GAP * (FIGURE_COUNT - 1) as f32;
     let column_width = (CONTENT_WIDTH - gaps) / FIGURE_COUNT as f32;
 
-    let values = snapshot.map(|snapshot| {
+    let values = content.snapshot.map(|snapshot| {
         [
             label(format_args!("{:.0}", snapshot.p99.as_secs_f32().recip())),
             label(format_args!("{:.0}", snapshot.p99_9.as_secs_f32().recip())),
@@ -541,12 +571,22 @@ fn figures(geometry: &mut Geometry, top: f32, snapshot: Option<Snapshot>) -> f32
             )),
         ]
     });
+    // Each figure, with the setting that shows it. The shown ones fill the columns from the left.
+    let figures = [
+        ("1% low", Metrics::LOWS),
+        ("0.1% low", Metrics::LOWS),
+        ("P99", Metrics::P99),
+    ];
+    let shown = figures
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, (_, metric))| content.metrics.contains(metric));
 
-    for (column, caption) in ["1% low", "0.1% low", "P99"].into_iter().enumerate() {
+    for (column, (figure, (caption, _))) in shown.enumerate() {
         // CAST: `column` is below `FIGURE_COUNT`.
         let x = PADDING_X + column as f32 * (column_width + FIGURE_GAP);
         geometry.text(&GEIST_400_10, caption, x, caption_baseline, 0.0, DIM);
-        if let Some(value) = values.as_ref().and_then(|values| values.get(column)) {
+        if let Some(value) = values.as_ref().and_then(|values| values.get(figure)) {
             geometry.text(&MONO_400_13, value.as_str(), x, value_baseline, 0.0, TEXT);
         }
     }
@@ -810,6 +850,7 @@ mod tests {
     fn running_game(timeline: &Timeline, preset: Preset) -> Content<'_> {
         Content {
             preset,
+            metrics: Metrics::ALL,
             hardware: Reading {
                 gpu_load: Some(74),
                 gpu_temperature: Some(58),
@@ -877,6 +918,23 @@ mod tests {
         let size = build(&mut geometry, &content);
 
         assert_eq!(size, [PANEL_WIDTH, DESIGN_HEIGHT]);
+        assert_contained(&geometry, size);
+    }
+
+    #[test]
+    fn given_one_metric_when_built_then_only_its_section_joins_the_header() {
+        // Padding, the header's line, a gap, the frame rate's line, padding.
+        const HEIGHT: f32 = 14.0 + 13.0 + 12.0 + 40.0 + 14.0;
+        let timeline = steady_timeline();
+        let content = Content {
+            metrics: Metrics::FPS,
+            ..running_game(&timeline, Preset::Standard)
+        };
+        let mut geometry = Geometry::new();
+
+        let size = build(&mut geometry, &content);
+
+        assert_eq!(size, [PANEL_WIDTH, HEIGHT]);
         assert_contained(&geometry, size);
     }
 

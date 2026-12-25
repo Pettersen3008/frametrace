@@ -16,7 +16,17 @@ A change that touches `unsafe` code also has to pass Miri, which checks the test
 behaviour:
 
 ```sh
-cargo +nightly miri test --target x86_64-unknown-linux-gnu
+MIRIFLAGS=-Zmiri-isolation-error=warn-nobacktrace cargo +nightly miri test --target x86_64-unknown-linux-gnu
+```
+
+The flag lets the layer's attempts to read the settings file fail quietly, since Miri keeps
+programs away from the file system.
+
+A change to the settings format touches two readers, the layer's in `src/config.rs` and the
+page's in `settings/index.html`. Each has its test, and the page's runs with:
+
+```sh
+node settings/test.js
 ```
 
 A change to the presentation path needs a before and after number from the overhead benchmark:
@@ -72,8 +82,8 @@ Code that runs inside `vkQueuePresentKHR` must not allocate, block, perform I/O 
 first frame has set things up. A panic that reaches a hook aborts the game. The one exception is
 the frame limiter, whose job is to wait.
 
-Anything that reads a file belongs on the telemetry thread, which hands the presentation path a
-copy of its latest sample.
+Anything that reads a file belongs on the background thread (`src/background.rs`), which hands
+the presentation path a copy of what it last found.
 
 The HUD must never break a game. If a Vulkan call fails, or a swapchain is of a kind the HUD does
 not handle, the HUD is left out and the present goes through untouched.
@@ -88,7 +98,7 @@ enables the lints the kernel builds with.
 - A type with invariants states them under `# Invariants`. Code that establishes or relies on one
   says so in an `// INVARIANT:` comment.
 - `unsafe` code lives in `src/layer` and in the Vulkan half of `src/overlay` (`gpu`, `shared`,
-  `target`). The statistics, the telemetry, the limiter, the settings and the report forbid it.
+  `target`). Everything else forbids it, the `frametrace` command included.
 - Imports are laid out one per line, with a trailing `//` after the last one so that `rustfmt`
   keeps the layout.
 - A number with a meaning gets a named constant and a comment that says where it comes from.

@@ -169,7 +169,13 @@ pub(super) unsafe extern "system" fn queue_present(
         // SAFETY: Vulkan requires `present_info` to be valid, and this is `vkQueuePresentKHR`
         // on the overlay's device. The presenter lock keeps other threads off the overlay.
         presenter.overlay.as_mut().and_then(|overlay| unsafe {
-            overlay.draw(queue, &*present_info, &mut presenter.stats, now)
+            overlay.draw(
+                queue,
+                &*present_info,
+                &mut presenter.stats,
+                &state.background,
+                now,
+            )
         })
     };
 
