@@ -32,6 +32,7 @@ and a Ryzen 7 9800X3D, on Arch Linux.
   semaphore that was reused too early, which is fixed.
 - The settings page has been rendered in Chrome, and its server checked against requests without
   its token, with a wrong token and from another host name.
+- It loads inside the Steam Linux Runtime container that Proton games run in.
 - **It has not run in a game yet**, and not on an Intel or NVIDIA GPU.
 
 ## What the HUD shows
@@ -178,14 +179,24 @@ fps = 480                # hold the game to this frame rate, 0 for no limit
 ### Settings for one game
 
 The same sections under `game.<name>` apply to one game and win over the general ones. The name
-is the game's Steam app ID, or the name of its executable:
+is the game's Steam app ID, or the name of its program without `.exe`:
 
 ```toml
 [game.252950.limiter]    # Rocket League
 fps = 240
 
+[game.RocketLeague.limiter]   # the same game from another store, by its program name
+fps = 240
+
 [game.vkcube.overlay]
 preset = "minimal"
+```
+
+Not sure what a game is called? Start it once with `FRAMETRACE_PROFILE=1`, and the layer prints
+the names it answers to:
+
+```
+frametrace: this game answers to the profile names: 252950, RocketLeague, wine64-preloader
 ```
 
 ### The frame limiter
@@ -208,25 +219,38 @@ Turn off the game's own frame cap and vertical sync when you use it.
 
 ## Overhead
 
-Measuring adds 47 ns to each `vkQueuePresentKHR` call on a Ryzen 7 9800X3D, against a budget of
-1 µs:
+Measured on a Ryzen 7 9800X3D with a Radeon RX 9070 XT on Mesa RADV. The layer timed its own work
+in every present (`FRAMETRACE_PROFILE=1`), in a program paced like a 480 FPS game:
 
-```sh
-cargo test --release -- --ignored --nocapture present_hook_overhead
+| | Median | 99th percentile |
+| --- | --- | --- |
+| Measuring only | 0.06 µs | 0.2 µs |
+| With the HUD | 6 µs | 17 µs |
+
+A frame at 480 FPS lasts 2,083 µs, so the HUD takes about 0.3 % of it. About one present in a
+thousand took 0.25 ms with the HUD on. The cause of that is not established.
+
+In `vkcube` with no frame cap, 400,000 frames per run, three runs each:
+
+| | Frames per second | Added per frame |
+| --- | --- | --- |
+| No layer | 42,600 to 43,000 | |
+| FrameTrace, measuring only | 43,000 to 43,400 | none measurable |
+| FrameTrace with the HUD | 30,300 to 30,400 | 9.7 µs |
+| MangoHud, default settings | 14,400 to 19,600 | 28 µs or more |
+
+This is one machine and one program that does almost nothing per frame, and the two HUDs do not
+show the same things. Take it as a rough size, not as a ranking.
+
+To measure on your own machine, run a game or `vkcube` with `FRAMETRACE_PROFILE=1`. The layer
+prints a second line on exit:
+
+```
+frametrace: own time per present p50 6.01 µs, p99 16.93 µs, p99.9 256.77 µs, max 262.16 µs, over 2999 presents
 ```
 
-That is a tight loop, the best case. To see what the layer costs in a real program, run it with
-`FRAMETRACE_PROFILE=1`. It then times its own work in every present and prints a second line on
-exit:
-
-```
-frametrace: own time per present p50 24.35 µs, p99 94.34 µs, p99.9 231.68 µs, max 4858.42 µs, over 3000 presents
-```
-
-Drawing the HUD adds one small command buffer and one queue submission per frame. Hardware
-figures and the settings file are read on a background thread, once a second. With the HUD on,
-`vkcube` runs at about 27,000 frames per second on that machine, so a whole frame, HUD included,
-takes under 40 µs there. What the HUD costs in a game has not been measured yet.
+Per frame, the HUD records one small command buffer and makes one queue submission. Hardware
+figures and the settings are read on a background thread.
 
 ## Development
 

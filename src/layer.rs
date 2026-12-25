@@ -474,7 +474,12 @@ unsafe extern "system" fn create_device(
             set_loader_data,
         )
     };
-    let background = Background::start(Source::current(), gpu.as_ref().map(|(gpu, _)| gpu.id));
+    let source = Source::current();
+    let profile = profile_wanted();
+    if profile {
+        report::print_game_names(source.game_names());
+    }
+    let background = Background::start(source, gpu.as_ref().map(|(gpu, _)| gpu.id));
     // The overlay exists even while the settings turn the HUD off, so that turning it on in the
     // settings file takes effect in a running game.
     let overlay = gpu.map(|(gpu, graphics_families)| {
@@ -483,12 +488,7 @@ unsafe extern "system" fn create_device(
 
     registry::lock().devices.insert(
         key,
-        Arc::new(DeviceState::new(
-            next,
-            overlay,
-            background,
-            profile_wanted(),
-        )),
+        Arc::new(DeviceState::new(next, overlay, background, profile)),
     );
 
     result

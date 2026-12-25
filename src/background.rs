@@ -104,6 +104,9 @@ impl Background {
 
                 move || {
                     let mut polls = 0_u32;
+                    // A load figure is the change between two samples. Taking the first one now
+                    // lets the second, a quarter of a second on, already show a CPU load.
+                    latest.hardware = sources.sample();
 
                     while !shared.stop.load(Ordering::Acquire) {
                         // Parking, unlike sleeping, ends early when the owner wants to stop.
@@ -117,8 +120,8 @@ impl Background {
                             latest.config = source.load();
                         }
                         // Nobody looks at the hardware figures while the HUD is off.
-                        let sample_due =
-                            polls.is_multiple_of(POLLS_PER_SAMPLE) && latest.config.overlay;
+                        let sample_due = (polls == 1 || polls.is_multiple_of(POLLS_PER_SAMPLE))
+                            && latest.config.overlay;
                         if sample_due {
                             latest.hardware = sources.sample();
                         }

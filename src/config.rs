@@ -16,7 +16,7 @@
 //! fps = 480
 //!
 //! # The same sections under `game.<name>` apply to one game only and win over the ones above.
-//! # The name is the game's Steam app ID, or the name of its executable.
+//! # The name is the game's Steam app ID, or the name of its program without `.exe`.
 //! [game.252950.limiter]
 //! fps = 240
 //! ```
@@ -274,12 +274,18 @@ fn position(name: &str) -> Option<(Anchor, Anchor)> {
     })
 }
 
+/// The extension of a Windows program, which marks the game's name on a Wine command line.
+const WINDOWS_EXTENSION: &[u8] = b".exe";
+
 /// The game the layer is loaded into, by the names a settings file may call it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Game {
     /// The Steam app ID, which Steam puts in the environment of the games it starts.
     steam_app: Option<String>,
-    /// The file name of the executable, without its extension.
+    /// The name of the Windows program, for a game that runs through Wine or Proton.
+    windows_program: Option<String>,
+    /// The file name of the executable, without its extension. For a game that runs through
+    /// Wine this is Wine's own loader, the same for every game.
     executable: Option<String>,
 }
 
@@ -294,11 +300,24 @@ impl Game {
             let name = path.file_stem()?.to_str()?;
             Some(name.to_owned())
         });
+        // Wine replaces the command line of its processes with the Windows one.
+        let windows_program = fs::read("/proc/self/cmdline")
+            .ok()
+            .and_then(|command_line| windows_program(&command_line));
 
         Self {
             steam_app,
+            windows_program,
             executable,
         }
+    }
+
+    /// Returns every name a settings file may call this game, most specific first.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        [&self.steam_app, &self.windows_program, &self.executable]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
     }
 
     /// Returns the settings section that the header `name` stands for, if it is in force.
@@ -310,13 +329,31 @@ impl Game {
             return (!own).then_some(name);
         };
         let (game, section) = scoped.rsplit_once('.')?;
-        let is_this_game = [&self.steam_app, &self.executable]
-            .into_iter()
-            .flatten()
-            .any(|known| known == game);
+        let is_this_game = self.names().any(|known| known == game);
 
         (own && is_this_game).then_some(section)
     }
+}
+
+/// Returns the name of the Windows program in a process command line, without its extension:
+/// `RocketLeague` for `Z:\\games\\Binaries\\Win64\\RocketLeague.exe -nomovie`.
+///
+/// Returns `None` if the command line names no Windows program, which is the case for every
+/// native game.
+fn windows_program(command_line: &[u8]) -> Option<String> {
+    let extension_at = command_line
+        .windows(WINDOWS_EXTENSION.len())
+        .position(|window| window.eq_ignore_ascii_case(WINDOWS_EXTENSION))?;
+    let path = command_line.get(..extension_at)?;
+    // The name starts after the last separator of either system, or after the end of an earlier
+    // argument, which the kernel marks with a zero byte.
+    let name_at = path
+        .iter()
+        .rposition(|byte| matches!(byte, b'/' | b'\\' | b'"' | 0))
+        .map_or(0, |separator| separator + 1);
+    let name = core::str::from_utf8(path.get(name_at..)?).ok()?;
+
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// Where the settings of this process come from.
@@ -346,6 +383,11 @@ impl Source {
             hidden_marker: paths::hidden_marker(),
             game: Game::current(),
         }
+    }
+
+    /// Returns the names a settings file may call the running game, most specific first.
+    pub(crate) fn game_names(&self) -> impl Iterator<Item = &str> {
+        self.game.names()
     }
 
     /// Returns the state of the settings on disk, which costs two `stat` calls and no read.
@@ -396,7 +438,8 @@ mod tests {
     fn rocket_league() -> Game {
         Game {
             steam_app: Some("252950".into()),
-            executable: Some("RocketLeague".into()),
+            windows_program: Some("RocketLeague".into()),
+            executable: Some("wine64-preloader".into()),
         }
     }
 
@@ -451,6 +494,30 @@ mod tests {
             "general settings still apply"
         );
         assert_eq!(elsewhere.frame_limit, 480);
+    }
+
+    #[test]
+    fn given_a_wine_command_line_when_read_then_the_windows_program_names_the_game() {
+        let proton = b"Z:\\games\\rocketleague\\Binaries\\Win64\\RocketLeague.exe\0-nomovie\0";
+        let joined = b"wine64\0C:\\Program Files\\Epic Games\\Game\\Launcher.EXE -fullscreen\0";
+
+        assert_eq!(windows_program(proton).as_deref(), Some("RocketLeague"));
+        assert_eq!(windows_program(joined).as_deref(), Some("Launcher"));
+        assert_eq!(windows_program(b"/usr/bin/vkcube\0--present_mode\0"), None);
+    }
+
+    #[test]
+    fn given_a_game_under_wine_when_parsed_then_a_profile_by_its_windows_name_applies() {
+        let text =
+            "[game.RocketLeague.limiter]\nfps = 480\n[game.wine64-preloader.limiter]\nfps = 30\n";
+        let epic_build = Game {
+            steam_app: None,
+            ..rocket_league()
+        };
+
+        // Both names match, and the file's later section wins, as for any repeated key.
+        assert_eq!(Config::parse(text, &epic_build).frame_limit, 30);
+        assert_eq!(Config::parse(text, &Game::default()).frame_limit, 0);
     }
 
     #[test]

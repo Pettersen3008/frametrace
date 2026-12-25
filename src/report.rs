@@ -84,6 +84,20 @@ pub(crate) fn print(intervals: &Histogram) {
     }
 }
 
+/// Writes the names a settings file may call the running game to standard error.
+///
+/// Under Wine a game's own executable is Wine's loader, so the name to put in a
+/// `[game.<name>]` section is not obvious. This is how to find it out.
+pub(crate) fn print_game_names<'a>(names: impl Iterator<Item = &'a str>) {
+    let names: Vec<&str> = names.collect();
+    let line = format!(
+        "frametrace: this game answers to the profile names: {}\n",
+        names.join(", ")
+    );
+    // See `print` for why the error is dropped.
+    let _ = io::stderr().write_all(line.as_bytes());
+}
+
 /// Microseconds in a second, for display.
 const MICROS_PER_SEC: f64 = 1_000_000.0;
 
