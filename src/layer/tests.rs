@@ -12,9 +12,20 @@ use core::{
     cell::Cell,
     ffi::c_void, //
 };
-use std::hint::black_box;
+use std::{
+    hint::black_box,
+    time::Instant, //
+};
 
-use super::*;
+use ash::vk::Handle;
+
+use super::{
+    abi::{
+        LayerCreateInfo,
+        LayerFunction, //
+    },
+    *, //
+};
 
 thread_local! {
     /// How many `vkQueuePresentKHR` calls reached the fake next layer.
@@ -32,11 +43,6 @@ const ENUMERATE_PHYSICAL_DEVICES: &CStr = c"vkEnumeratePhysicalDevices";
 /// A command only the fake next layer has, at device level.
 const ACQUIRE_NEXT_IMAGE_KHR: &CStr = c"vkAcquireNextImageKHR";
 
-/// `VK_STRUCTURE_TYPE_APPLICATION_INFO`, standing in for any structure that is not a link.
-const UNRELATED_STRUCTURE: vk::StructureType = vk::StructureType(0);
-/// `VK_LOADER_DATA_CALLBACK`: a loader structure with the link's type but another payload.
-const LOADER_DATA_CALLBACK: vk::LayerFunction = vk::LayerFunction(1);
-
 /// A dispatchable object as a driver lays it out: the dispatch word comes first.
 #[repr(C)]
 struct FakeObject {
@@ -45,11 +51,12 @@ struct FakeObject {
 
 impl FakeObject {
     /// Allocates an object with a dispatch word no other live object has: its own address.
-    fn create<T>() -> *mut T {
+    fn create<H: Handle>() -> H {
         let object = Box::into_raw(Box::new(Self { dispatch: 0 }));
         // SAFETY: `object` was just allocated and is uniquely owned.
         unsafe { (*object).dispatch = object.addr() };
-        object.cast()
+        // CAST: A dispatchable handle is the address of its object.
+        H::from_raw(object as u64)
     }
 
     /// Creates an object on the dispatch chain of `parent`, as a queue is on its device's.
@@ -57,15 +64,16 @@ impl FakeObject {
     /// # Safety
     ///
     /// `parent` must come from [`FakeObject::create`] and be live.
-    unsafe fn sharing_dispatch_of<T>(parent: *mut T) -> Self {
-        // SAFETY: `parent` points to a live `FakeObject`.
-        let dispatch = unsafe { (*parent.cast::<Self>()).dispatch };
+    unsafe fn sharing_dispatch_of<H: Handle>(parent: H) -> Self {
+        // SAFETY: `parent` is the address of a live `FakeObject`.
+        let dispatch = unsafe { (*(parent.as_raw() as *const Self)).dispatch };
         Self { dispatch }
     }
 
     /// Returns this object as a Vulkan handle.
-    fn handle<T>(&mut self) -> *mut T {
-        ptr::from_mut(self).cast()
+    fn handle<H: Handle>(&mut self) -> H {
+        // CAST: A dispatchable handle is the address of its object.
+        H::from_raw(ptr::from_mut(self) as u64)
     }
 
     /// Frees an object made by [`FakeObject::create`].
@@ -73,9 +81,9 @@ impl FakeObject {
     /// # Safety
     ///
     /// `handle` must come from [`FakeObject::create`] and not be used afterwards.
-    unsafe fn destroy<T>(handle: *mut T) {
-        // SAFETY: `handle` owns a `Box<FakeObject>`.
-        drop(unsafe { Box::from_raw(handle.cast::<Self>()) });
+    unsafe fn destroy<H: Handle>(handle: H) {
+        // SAFETY: `handle` is the address of a `Box<FakeObject>`.
+        drop(unsafe { Box::from_raw(handle.as_raw() as *mut Self) });
     }
 }
 
@@ -86,22 +94,22 @@ unsafe extern "system" fn next_unhooked_command() {
 unsafe extern "system" fn next_get_instance_proc_addr(
     _instance: vk::Instance,
     name: *const c_char,
-) -> vk::VoidFunction {
+) -> vk::PFN_vkVoidFunction {
     // SAFETY: The layer forwards the string it was given or one of its own constants.
     let name = unsafe { CStr::from_ptr(name) };
 
     // SAFETY: Each function is erased from the signature of the command it is returned for.
     unsafe {
         if name == command::CREATE_INSTANCE {
-            Some(mem::transmute::<vk::CreateInstance, vk::Function>(
+            Some(mem::transmute::<vk::PFN_vkCreateInstance, Function>(
                 next_create_instance,
             ))
         } else if name == command::DESTROY_INSTANCE {
-            Some(mem::transmute::<vk::DestroyInstance, vk::Function>(
+            Some(mem::transmute::<vk::PFN_vkDestroyInstance, Function>(
                 next_destroy_instance,
             ))
         } else if name == command::CREATE_DEVICE {
-            Some(mem::transmute::<vk::CreateDevice, vk::Function>(
+            Some(mem::transmute::<vk::PFN_vkCreateDevice, Function>(
                 next_create_device,
             ))
         } else if name == ENUMERATE_PHYSICAL_DEVICES {
@@ -115,22 +123,22 @@ unsafe extern "system" fn next_get_instance_proc_addr(
 unsafe extern "system" fn next_get_device_proc_addr(
     _device: vk::Device,
     name: *const c_char,
-) -> vk::VoidFunction {
+) -> vk::PFN_vkVoidFunction {
     // SAFETY: The layer forwards the string it was given or one of its own constants.
     let name = unsafe { CStr::from_ptr(name) };
 
     // SAFETY: Each function is erased from the signature of the command it is returned for.
     unsafe {
         if name == command::GET_DEVICE_PROC_ADDR {
-            Some(mem::transmute::<vk::GetDeviceProcAddr, vk::Function>(
+            Some(mem::transmute::<vk::PFN_vkGetDeviceProcAddr, Function>(
                 next_get_device_proc_addr,
             ))
         } else if name == command::DESTROY_DEVICE {
-            Some(mem::transmute::<vk::DestroyDevice, vk::Function>(
+            Some(mem::transmute::<vk::PFN_vkDestroyDevice, Function>(
                 next_destroy_device,
             ))
         } else if name == command::QUEUE_PRESENT_KHR && CAN_PRESENT.get() {
-            Some(mem::transmute::<vk::QueuePresentKHR, vk::Function>(
+            Some(mem::transmute::<vk::PFN_vkQueuePresentKHR, Function>(
                 next_queue_present,
             ))
         } else if name == ACQUIRE_NEXT_IMAGE_KHR {
@@ -142,8 +150,8 @@ unsafe extern "system" fn next_get_device_proc_addr(
 }
 
 unsafe extern "system" fn next_create_instance(
-    _create_info: *const vk::InstanceCreateInfo,
-    _allocator: *const vk::AllocationCallbacks,
+    _create_info: *const vk::InstanceCreateInfo<'_>,
+    _allocator: *const vk::AllocationCallbacks<'_>,
     instance: *mut vk::Instance,
 ) -> vk::Result {
     // SAFETY: The test passes a valid pointer through the layer.
@@ -153,7 +161,7 @@ unsafe extern "system" fn next_create_instance(
 
 unsafe extern "system" fn next_destroy_instance(
     instance: vk::Instance,
-    _allocator: *const vk::AllocationCallbacks,
+    _allocator: *const vk::AllocationCallbacks<'_>,
 ) {
     // SAFETY: `instance` was made by `next_create_instance` and is destroyed once.
     unsafe { FakeObject::destroy(instance) };
@@ -161,8 +169,8 @@ unsafe extern "system" fn next_destroy_instance(
 
 unsafe extern "system" fn next_create_device(
     _physical_device: vk::PhysicalDevice,
-    _create_info: *const vk::DeviceCreateInfo,
-    _allocator: *const vk::AllocationCallbacks,
+    _create_info: *const vk::DeviceCreateInfo<'_>,
+    _allocator: *const vk::AllocationCallbacks<'_>,
     device: *mut vk::Device,
 ) -> vk::Result {
     // SAFETY: The test passes a valid pointer through the layer.
@@ -172,7 +180,7 @@ unsafe extern "system" fn next_create_device(
 
 unsafe extern "system" fn next_destroy_device(
     device: vk::Device,
-    _allocator: *const vk::AllocationCallbacks,
+    _allocator: *const vk::AllocationCallbacks<'_>,
 ) {
     FORWARDED_DEVICE_DESTROYS.set(FORWARDED_DEVICE_DESTROYS.get() + 1);
     // SAFETY: `device` was made by `next_create_device` and is destroyed once.
@@ -181,38 +189,34 @@ unsafe extern "system" fn next_destroy_device(
 
 unsafe extern "system" fn next_queue_present(
     _queue: vk::Queue,
-    _present_info: *const vk::PresentInfoKHR,
+    _present_info: *const vk::PresentInfoKHR<'_>,
 ) -> vk::Result {
     FORWARDED_PRESENTS.set(FORWARDED_PRESENTS.get() + 1);
     vk::Result::SUCCESS
 }
 
-/// Returns a `pNext` chain as the loader builds it: the link is neither the first structure nor
-/// the first one of its type. `link_info` and `data_callback` must outlive the returned head.
+/// Links two loader structures into a `pNext` chain as the loader builds it, where the link is
+/// not the first structure of its type, and returns the head of the chain.
 fn chain_with_link<L>(
-    link_info: &mut vk::LayerCreateInfo<L>,
-    data_callback: &mut vk::LayerCreateInfo<L>,
-) -> vk::BaseInStructure {
+    link_info: &mut LayerCreateInfo<*mut L>,
+    data_callback: &mut LayerCreateInfo<*mut L>,
+) -> *const c_void {
     data_callback.next = ptr::from_mut(link_info).cast_const().cast();
-
-    vk::BaseInStructure {
-        s_type: UNRELATED_STRUCTURE,
-        next: ptr::from_mut(data_callback).cast_const().cast(),
-    }
+    ptr::from_mut(data_callback).cast_const().cast()
 }
 
 /// An instance and a device created through the layer, the way the loader creates them.
 struct Session {
     instance: vk::Instance,
     device: vk::Device,
-    get_instance_proc_addr: vk::GetInstanceProcAddr,
-    get_device_proc_addr: vk::GetDeviceProcAddr,
+    get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+    get_device_proc_addr: vk::PFN_vkGetDeviceProcAddr,
 }
 
 impl Session {
     fn start() -> Self {
-        let mut interface = vk::NegotiateLayerInterface {
-            s_type: vk::NegotiateLayerStructType::INTERFACE_STRUCT,
+        let mut interface = NegotiateLayerInterface {
+            s_type: NegotiateLayerStructType::INTERFACE_STRUCT,
             next: ptr::null_mut(),
             loader_layer_interface_version: INTERFACE_VERSION,
             get_instance_proc_addr: None,
@@ -237,81 +241,83 @@ impl Session {
         }
     }
 
-    fn create_instance(get_instance_proc_addr: vk::GetInstanceProcAddr) -> vk::Instance {
-        let mut link = vk::LayerInstanceLink {
+    fn create_instance(get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr) -> vk::Instance {
+        let mut link = LayerInstanceLink {
             next: ptr::null_mut(),
             get_instance_proc_addr: Some(next_get_instance_proc_addr),
             get_physical_device_proc_addr: None,
         };
-        let mut link_info = vk::LayerCreateInfo::<vk::LayerInstanceLink> {
+        let mut link_info = LayerCreateInfo::<*mut LayerInstanceLink> {
             s_type: vk::StructureType::LOADER_INSTANCE_CREATE_INFO,
             next: ptr::null(),
-            function: vk::LayerFunction::LINK_INFO,
-            layer_info: &raw mut link,
+            function: LayerFunction::LINK_INFO,
+            payload: &raw mut link,
         };
-        let mut data_callback = vk::LayerCreateInfo::<vk::LayerInstanceLink> {
+        let mut data_callback = LayerCreateInfo::<*mut LayerInstanceLink> {
             s_type: vk::StructureType::LOADER_INSTANCE_CREATE_INFO,
             next: ptr::null(),
-            function: LOADER_DATA_CALLBACK,
-            layer_info: ptr::null_mut(),
+            function: LayerFunction::LOADER_DATA_CALLBACK,
+            payload: ptr::null_mut(),
         };
-        let mut create_info = chain_with_link(&mut link_info, &mut data_callback);
-        let mut instance = ptr::null_mut();
+        let create_info = vk::InstanceCreateInfo {
+            p_next: chain_with_link(&mut link_info, &mut data_callback),
+            ..Default::default()
+        };
+        let mut instance = vk::Instance::null();
 
         // SAFETY: A global command is resolved with a null instance.
-        let create =
-            unsafe { get_instance_proc_addr(ptr::null_mut(), command::CREATE_INSTANCE.as_ptr()) };
-        // SAFETY: The pointer was resolved under the name `vkCreateInstance`.
-        let create = unsafe { mem::transmute::<vk::Function, vk::CreateInstance>(create.unwrap()) };
-        // SAFETY: The chain is valid and holds a link, and `instance` is a valid out pointer.
-        let result = unsafe {
-            create(
-                (&raw mut create_info).cast_const().cast(),
-                ptr::null(),
-                &raw mut instance,
-            )
+        let create = unsafe {
+            get_instance_proc_addr(vk::Instance::null(), command::CREATE_INSTANCE.as_ptr())
         };
+        // SAFETY: The pointer was resolved under the name `vkCreateInstance`.
+        let create =
+            unsafe { mem::transmute::<Function, vk::PFN_vkCreateInstance>(create.unwrap()) };
+        // SAFETY: The chain is valid and holds a link, and `instance` is a valid out pointer.
+        let result = unsafe { create(&raw const create_info, ptr::null(), &raw mut instance) };
 
         assert_eq!(result, vk::Result::SUCCESS);
-        assert!(link_info.layer_info.is_null(), "the link must be consumed");
+        assert!(link_info.payload.is_null(), "the link must be consumed");
         instance
     }
 
     fn create_device(
-        get_instance_proc_addr: vk::GetInstanceProcAddr,
+        get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
         instance: vk::Instance,
     ) -> vk::Device {
-        let mut link = vk::LayerDeviceLink {
+        let mut link = LayerDeviceLink {
             next: ptr::null_mut(),
             get_instance_proc_addr: Some(next_get_instance_proc_addr),
             get_device_proc_addr: Some(next_get_device_proc_addr),
         };
-        let mut link_info = vk::LayerCreateInfo::<vk::LayerDeviceLink> {
+        let mut link_info = LayerCreateInfo::<*mut LayerDeviceLink> {
             s_type: vk::StructureType::LOADER_DEVICE_CREATE_INFO,
             next: ptr::null(),
-            function: vk::LayerFunction::LINK_INFO,
-            layer_info: &raw mut link,
+            function: LayerFunction::LINK_INFO,
+            payload: &raw mut link,
         };
-        let mut data_callback = vk::LayerCreateInfo::<vk::LayerDeviceLink> {
+        let mut data_callback = LayerCreateInfo::<*mut LayerDeviceLink> {
             s_type: vk::StructureType::LOADER_DEVICE_CREATE_INFO,
             next: ptr::null(),
-            function: LOADER_DATA_CALLBACK,
-            layer_info: ptr::null_mut(),
+            function: LayerFunction::LOADER_DATA_CALLBACK,
+            payload: ptr::null_mut(),
         };
-        let mut create_info = chain_with_link(&mut link_info, &mut data_callback);
+        let create_info = vk::DeviceCreateInfo {
+            p_next: chain_with_link(&mut link_info, &mut data_callback),
+            ..Default::default()
+        };
         // SAFETY: `instance` is a live fake object.
         let mut physical_device = unsafe { FakeObject::sharing_dispatch_of(instance) };
-        let mut device = ptr::null_mut();
+        let mut device = vk::Device::null();
 
         // SAFETY: `instance` is a live handle created through the layer.
         let create = unsafe { get_instance_proc_addr(instance, command::CREATE_DEVICE.as_ptr()) };
         // SAFETY: The pointer was resolved under the name `vkCreateDevice`.
-        let create = unsafe { mem::transmute::<vk::Function, vk::CreateDevice>(create.unwrap()) };
+        let create = unsafe { mem::transmute::<Function, vk::PFN_vkCreateDevice>(create.unwrap()) };
         // SAFETY: The chain is valid and holds a link, and `device` is a valid out pointer.
         let result = unsafe {
             create(
                 physical_device.handle(),
-                (&raw mut create_info).cast_const().cast(),
+                &raw const create_info,
                 ptr::null(),
                 &raw mut device,
             )
@@ -322,16 +328,16 @@ impl Session {
     }
 
     /// Resolves a device-level command through the layer.
-    fn device_command(&self, name: &CStr) -> vk::VoidFunction {
+    fn device_command(&self, name: &CStr) -> vk::PFN_vkVoidFunction {
         // SAFETY: `self.device` is a live handle created through the layer.
         unsafe { (self.get_device_proc_addr)(self.device, name.as_ptr()) }
     }
 
     /// Resolves `vkQueuePresentKHR` through the layer.
-    fn queue_present(&self) -> vk::QueuePresentKHR {
+    fn queue_present(&self) -> vk::PFN_vkQueuePresentKHR {
         let present = self.device_command(command::QUEUE_PRESENT_KHR).unwrap();
         // SAFETY: The pointer was resolved under the name `vkQueuePresentKHR`.
-        unsafe { mem::transmute::<vk::Function, vk::QueuePresentKHR>(present) }
+        unsafe { mem::transmute::<Function, vk::PFN_vkQueuePresentKHR>(present) }
     }
 
     /// Returns a queue of the session's device.
@@ -344,16 +350,15 @@ impl Session {
     fn measured_intervals(&self) -> Option<u64> {
         // SAFETY: `self.device` is a live handle.
         let key = unsafe { DispatchKey::of(self.device) };
-        let registry = registry::lock();
-        let entry = registry.devices.get(key)?;
-        Some(entry.pacer.intervals().count())
+        let state = registry::lock().devices.get(key).cloned()?;
+        Some(state.presenter().stats.session().count())
     }
 
     /// Destroys the device and the instance through the layer.
     fn end(self) {
         let destroy = self.device_command(command::DESTROY_DEVICE).unwrap();
         // SAFETY: The pointer was resolved under the name `vkDestroyDevice`.
-        let destroy = unsafe { mem::transmute::<vk::Function, vk::DestroyDevice>(destroy) };
+        let destroy = unsafe { mem::transmute::<Function, vk::PFN_vkDestroyDevice>(destroy) };
         // SAFETY: `self.device` is live and not used again.
         unsafe { destroy(self.device, ptr::null()) };
 
@@ -363,7 +368,7 @@ impl Session {
         };
         // SAFETY: The pointer was resolved under the name `vkDestroyInstance`.
         let destroy =
-            unsafe { mem::transmute::<vk::Function, vk::DestroyInstance>(destroy.unwrap()) };
+            unsafe { mem::transmute::<Function, vk::PFN_vkDestroyInstance>(destroy.unwrap()) };
         // SAFETY: `self.instance` is live and not used again.
         unsafe { destroy(self.instance, ptr::null()) };
     }
@@ -372,8 +377,8 @@ impl Session {
 #[test]
 fn given_a_newer_loader_when_negotiating_then_the_layers_version_is_agreed() {
     const NEWER_LOADER_VERSION: u32 = INTERFACE_VERSION + 3;
-    let mut interface = vk::NegotiateLayerInterface {
-        s_type: vk::NegotiateLayerStructType::INTERFACE_STRUCT,
+    let mut interface = NegotiateLayerInterface {
+        s_type: NegotiateLayerStructType::INTERFACE_STRUCT,
         next: ptr::null_mut(),
         loader_layer_interface_version: NEWER_LOADER_VERSION,
         get_instance_proc_addr: None,
@@ -461,13 +466,13 @@ fn present_hook_overhead() {
     let hooked = session.queue_present();
     let mut queue = session.queue();
     let queue: vk::Queue = queue.handle();
-    let present_info: *const c_void = ptr::null();
+    let present_info: *const vk::PresentInfoKHR<'_> = ptr::null();
 
-    let time = |present: vk::QueuePresentKHR| {
+    let time = |present: vk::PFN_vkQueuePresentKHR| {
         let start = Instant::now();
         for _ in 0..CALLS {
             // SAFETY: `queue` shares the dispatch chain of the session's device.
-            black_box(unsafe { black_box(present)(black_box(queue), present_info.cast()) });
+            let _ = black_box(unsafe { black_box(present)(black_box(queue), present_info) });
         }
         start.elapsed() / CALLS
     };

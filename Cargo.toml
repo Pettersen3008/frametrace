@@ -1,8 +1,8 @@
 [package]
 name = "frametrace"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Low-overhead frame pacing instrumentation for Vulkan games on Linux"
+description = "Frame pacing instrumentation and HUD for Vulkan games on Linux"
 license = "MIT"
 repository = "https://github.com/Pettersen3008/frametrace"
 readme = "README.md"
@@ -50,3 +50,6 @@ unnecessary_safety_doc = "warn"
 expect_used = "warn"
 panic = "warn"
 unwrap_used = "warn"
+
+[dependencies]
+ash = { version = "0.38.0", default-features = false, features = ["std"] }

@@ -14,7 +14,7 @@ use std::io::{
 };
 
 use crate::metrics::{
-    FramePacer,
+    Histogram,
     Quantile, //
 };
 
@@ -33,10 +33,8 @@ pub(crate) struct Summary {
 }
 
 impl Summary {
-    /// Summarises `pacer`, or returns `None` if it measured no frame interval.
-    pub(crate) fn of(pacer: &FramePacer) -> Option<Self> {
-        let intervals = pacer.intervals();
-
+    /// Summarises the frame `intervals` of a session, or returns `None` if there are none.
+    pub(crate) fn of(intervals: &Histogram) -> Option<Self> {
         Some(Self {
             frames: intervals.count(),
             elapsed: intervals.total(),
@@ -71,11 +69,11 @@ impl fmt::Display for Summary {
     }
 }
 
-/// Writes the summary of `pacer` to standard error, if it measured anything.
+/// Writes the summary of a session's frame `intervals` to standard error, if there are any.
 ///
 /// Must not be called from a presentation path: it allocates and performs blocking I/O.
-pub(crate) fn print(pacer: &FramePacer) {
-    if let Some(summary) = Summary::of(pacer) {
+pub(crate) fn print(intervals: &Histogram) {
+    if let Some(summary) = Summary::of(intervals) {
         // Formatted first and written with one call, so that output from other threads of the
         // game cannot land in the middle of the line.
         let line = format!("frametrace: {summary}\n");
@@ -100,25 +98,17 @@ fn frames_per_second(frame_time: Duration) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::*;
 
     #[test]
     fn given_a_steady_session_with_one_stutter_when_summarised_then_the_lows_show_it() {
-        let start = Instant::now();
-        let mut now = start;
-        let mut pacer = FramePacer::new();
-        pacer.record_present(now);
-
+        let mut intervals = Histogram::new();
         for _ in 0..999 {
-            now += Duration::from_millis(2);
-            pacer.record_present(now);
+            intervals.record(Duration::from_millis(2));
         }
-        now += Duration::from_millis(25);
-        pacer.record_present(now);
+        intervals.record(Duration::from_millis(25));
 
-        let summary = Summary::of(&pacer).map(|summary| summary.to_string());
+        let summary = Summary::of(&intervals).map(|summary| summary.to_string());
 
         assert_eq!(
             summary.as_deref(),

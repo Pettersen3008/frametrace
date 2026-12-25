@@ -54,33 +54,60 @@ impl Quantile {
 /// - `count` is the number of recorded samples, and the sum of `buckets` unless a bucket has
 ///   saturated.
 /// - `total_nanos` and `max_nanos` are the exact sum and maximum of the recorded samples.
+/// - Every non-empty bucket has an index in `lowest..=highest`. The range is empty, with
+///   `lowest > highest`, while there are no samples.
 pub(crate) struct Histogram {
     buckets: [u32; BUCKET_COUNT],
     count: u64,
     total_nanos: u64,
     max_nanos: u64,
+    lowest: usize,
+    highest: usize,
 }
 
 impl Histogram {
     /// Creates an empty histogram.
     pub(crate) const fn new() -> Self {
-        // INVARIANT: No samples, so every counter is zero.
+        // INVARIANT: No samples, so every counter is zero and the occupied range is empty.
         Self {
             buckets: [0; BUCKET_COUNT],
             count: 0,
             total_nanos: 0,
             max_nanos: 0,
+            lowest: BUCKET_COUNT,
+            highest: 0,
         }
+    }
+
+    /// Forgets every sample.
+    ///
+    /// Only the occupied buckets are written, so clearing a histogram of steady frame times
+    /// touches a few hundred bytes, not the whole table.
+    pub(crate) fn clear(&mut self) {
+        if let Some(occupied) = self.buckets.get_mut(self.lowest..=self.highest) {
+            occupied.fill(0);
+        }
+
+        // INVARIANT: No samples are left, so every counter is zero and the range is empty.
+        self.count = 0;
+        self.total_nanos = 0;
+        self.max_nanos = 0;
+        self.lowest = BUCKET_COUNT;
+        self.highest = 0;
     }
 
     /// Records one sample.
     #[inline]
     pub(crate) fn record(&mut self, sample: Duration) {
         let nanos = u64::try_from(sample.as_nanos()).unwrap_or(u64::MAX);
-        let bucket = &mut self.buckets[bucket_index(nanos)];
+        let index = bucket_index(nanos);
+        let bucket = &mut self.buckets[index];
 
-        // INVARIANT: One sample enters the bucket, the count, the sum and the maximum together.
+        // INVARIANT: One sample enters the bucket, the count, the sum and the maximum together,
+        // and the occupied range grows to include the bucket.
         *bucket = bucket.saturating_add(1);
+        self.lowest = self.lowest.min(index);
+        self.highest = self.highest.max(index);
         self.count += 1;
         self.total_nanos = self.total_nanos.saturating_add(nanos);
         self.max_nanos = self.max_nanos.max(nanos);
@@ -107,28 +134,45 @@ impl Histogram {
     /// The result is within half a bucket width of the true quantile, and never exceeds
     /// [`Histogram::max`].
     pub(crate) fn quantile(&self, quantile: Quantile) -> Option<Duration> {
-        if self.count == 0 {
-            return None;
-        }
-
-        // The rank of the sample to report, counting from one and rounding up, so that P99 of
-        // 1000 samples is the 990th and P99.9 of 10 samples is the 10th.
-        let rank = (self.count.saturating_mul(quantile.0))
-            .div_ceil(Quantile::SCALE)
-            .max(1);
-
-        let mut seen = 0;
-        for (index, &bucket) in self.buckets.iter().enumerate() {
-            seen += u64::from(bucket);
-            if seen >= rank {
-                let nanos = bucket_midpoint(index).min(self.max_nanos);
-                return Some(Duration::from_nanos(nanos));
-            }
-        }
-
-        // Only reachable if a bucket saturated, which makes `count` exceed the bucket sum.
-        Some(Duration::from_nanos(self.max_nanos))
+        quantile_across(&[self], quantile)
     }
+}
+
+/// Returns the duration that `quantile` of the samples in all of `histograms` together do not
+/// exceed, or `None` if they hold no samples.
+///
+/// Only the occupied buckets are scanned. For steady frame times that is a few hundred counters.
+pub(crate) fn quantile_across(histograms: &[&Histogram], quantile: Quantile) -> Option<Duration> {
+    let count: u64 = histograms.iter().map(|histogram| histogram.count).sum();
+    if count == 0 {
+        return None;
+    }
+    let max_nanos = histograms
+        .iter()
+        .map(|histogram| histogram.max_nanos)
+        .max()?;
+    let lowest = histograms.iter().map(|histogram| histogram.lowest).min()?;
+    let highest = histograms.iter().map(|histogram| histogram.highest).max()?;
+
+    // The rank of the sample to report, counting from one and rounding up, so that P99 of 1000
+    // samples is the 990th and P99.9 of 10 samples is the 10th.
+    let rank = (count.saturating_mul(quantile.0))
+        .div_ceil(Quantile::SCALE)
+        .max(1);
+
+    let mut seen = 0;
+    for index in lowest..=highest.min(BUCKET_COUNT - 1) {
+        seen += histograms
+            .iter()
+            .map(|histogram| u64::from(histogram.buckets[index]))
+            .sum::<u64>();
+        if seen >= rank {
+            return Some(Duration::from_nanos(bucket_midpoint(index).min(max_nanos)));
+        }
+    }
+
+    // Only reachable if a bucket saturated, which makes the count exceed the bucket sum.
+    Some(Duration::from_nanos(max_nanos))
 }
 
 /// Returns the bucket a sample of `nanos` nanoseconds belongs to.
@@ -234,6 +278,31 @@ mod tests {
         assert!(quantile_in(Quantile::P99, &fast));
         assert!(quantile_in(Quantile::P99_9, &slow));
         assert_eq!(histogram.total(), 2180 * MILLISECOND);
+    }
+
+    #[test]
+    fn given_two_histograms_when_querying_across_them_then_their_samples_are_pooled() {
+        let (mut fast, mut slow) = (Histogram::new(), Histogram::new());
+        for _ in 0..99 {
+            fast.record(2 * MILLISECOND);
+        }
+        slow.record(20 * MILLISECOND);
+
+        let p99_9 = quantile_across(&[&fast, &slow], Quantile::P99_9);
+
+        assert_eq!(p99_9, Some(20 * MILLISECOND));
+    }
+
+    #[test]
+    fn given_recorded_samples_when_cleared_then_the_histogram_is_empty_and_reusable() {
+        let mut histogram = Histogram::new();
+        histogram.record(2 * MILLISECOND);
+        histogram.clear();
+        histogram.record(4 * MILLISECOND);
+
+        assert_eq!(histogram.count(), 1);
+        assert_eq!(histogram.max(), Some(4 * MILLISECOND));
+        assert_eq!(histogram.quantile(Quantile::P50), Some(4 * MILLISECOND));
     }
 
     #[test]

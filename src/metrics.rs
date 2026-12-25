@@ -8,7 +8,16 @@
 #![forbid(unsafe_code)]
 
 mod histogram;
-mod pacer;
+mod stats;
+mod timeline;
 
-pub(crate) use histogram::Quantile;
-pub(crate) use pacer::FramePacer;
+pub(crate) use histogram::{
+    Histogram,
+    Quantile, //
+};
+pub(crate) use stats::{
+    FrameStats,
+    SPIKE_FACTOR,
+    Snapshot, //
+};
+pub(crate) use timeline::Timeline;

@@ -3,15 +3,38 @@
 //! What the layer remembers about the instances and devices that pass through it.
 
 use std::sync::{
+    Arc,
     Mutex,
     MutexGuard,
     PoisonError, //
 };
 
-use crate::{
-    metrics::FramePacer,
-    vk, //
+use ash::vk::{
+    self,
+    Handle, //
 };
+
+use crate::{
+    metrics::FrameStats,
+    overlay::Overlay, //
+};
+
+/// A dispatchable Vulkan handle.
+///
+/// # Safety
+///
+/// A valid handle of an implementing type must be the address of an object that starts with a
+/// pointer-sized dispatch word, as the loader requires of all dispatchable objects.
+pub(super) unsafe trait Dispatchable: Handle {}
+
+// SAFETY: The Vulkan loader places a dispatch pointer at the start of every instance.
+unsafe impl Dispatchable for vk::Instance {}
+// SAFETY: As above, for physical devices.
+unsafe impl Dispatchable for vk::PhysicalDevice {}
+// SAFETY: As above, for devices.
+unsafe impl Dispatchable for vk::Device {}
+// SAFETY: As above, for queues.
+unsafe impl Dispatchable for vk::Queue {}
 
 /// Identifies the dispatch chain a handle belongs to.
 ///
@@ -26,12 +49,15 @@ impl DispatchKey {
     ///
     /// # Safety
     ///
-    /// `handle` must be a valid, non-null dispatchable handle.
+    /// `handle` must be a valid, non-null handle.
     #[inline]
-    pub(super) unsafe fn of<T: vk::Dispatchable>(handle: *mut T) -> Self {
-        // SAFETY: `handle` points to a live object that, per `vk::Dispatchable`, starts with a
-        // pointer-sized, pointer-aligned dispatch word.
-        Self(unsafe { handle.cast::<usize>().read() })
+    pub(super) unsafe fn of<H: Dispatchable>(handle: H) -> Self {
+        // CAST: A dispatchable handle is the address of its object.
+        let object = handle.as_raw() as *const usize;
+
+        // SAFETY: `handle` is valid, so per `Dispatchable` it is the address of a live object
+        // that starts with a pointer-sized, pointer-aligned dispatch word.
+        Self(unsafe { object.read() })
     }
 }
 
@@ -40,21 +66,68 @@ pub(super) struct InstanceEntry {
     /// The instance itself, needed to resolve commands in the next layer.
     pub(super) handle: vk::Instance,
     /// The next layer's `vkGetInstanceProcAddr`.
-    pub(super) get_instance_proc_addr: vk::GetInstanceProcAddr,
+    pub(super) get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+    /// Name and version of the engine the application reported, for the HUD.
+    pub(super) engine: String,
 }
 
-// SAFETY: A `VkInstance` handle is an opaque token that Vulkan allows to be used from any thread.
-// The registry stores it and hands it back to Vulkan, and never dereferences it.
-unsafe impl Send for InstanceEntry {}
+/// The next layer's versions of the device commands the layer hooks.
+///
+/// A command is absent if the device does not have it, for example the swapchain commands on a
+/// device created without the swapchain extension.
+pub(super) struct NextDevice {
+    /// `vkGetDeviceProcAddr`.
+    pub(super) get_device_proc_addr: vk::PFN_vkGetDeviceProcAddr,
+    /// `vkGetDeviceQueue`.
+    pub(super) get_device_queue: Option<vk::PFN_vkGetDeviceQueue>,
+    /// `vkGetDeviceQueue2`.
+    pub(super) get_device_queue2: Option<vk::PFN_vkGetDeviceQueue2>,
+    /// `vkCreateSwapchainKHR`.
+    pub(super) create_swapchain: Option<vk::PFN_vkCreateSwapchainKHR>,
+    /// `vkDestroySwapchainKHR`.
+    pub(super) destroy_swapchain: Option<vk::PFN_vkDestroySwapchainKHR>,
+    /// `vkQueuePresentKHR`.
+    pub(super) queue_present: Option<vk::PFN_vkQueuePresentKHR>,
+}
+
+/// What changes while a device presents frames.
+pub(super) struct Presenter {
+    /// Frame intervals measured on this device.
+    pub(super) stats: FrameStats,
+    /// The HUD, unless it is disabled or the device cannot support it.
+    pub(super) overlay: Option<Overlay>,
+}
 
 /// State kept for one `VkDevice`.
-pub(super) struct DeviceEntry {
-    /// The next layer's `vkGetDeviceProcAddr`.
-    pub(super) get_device_proc_addr: vk::GetDeviceProcAddr,
-    /// The next layer's `vkQueuePresentKHR`, absent if the device cannot present.
-    pub(super) queue_present: Option<vk::QueuePresentKHR>,
-    /// Frame intervals measured on this device.
-    pub(super) pacer: FramePacer,
+pub(super) struct DeviceState {
+    /// The commands of the layer below. Fixed once the device exists.
+    pub(super) next: NextDevice,
+    presenter: Mutex<Presenter>,
+}
+
+impl DeviceState {
+    /// Creates the state of a new device.
+    pub(super) fn new(next: NextDevice, overlay: Option<Overlay>) -> Self {
+        Self {
+            next,
+            presenter: Mutex::new(Presenter {
+                stats: FrameStats::new(),
+                overlay,
+            }),
+        }
+    }
+
+    /// Locks the part of the state that presenting changes.
+    ///
+    /// The lock is held across calls into the next layer while the HUD is drawn. Only another
+    /// thread presenting on, or changing swapchains of, the same device ever waits for it.
+    #[inline]
+    pub(super) fn presenter(&self) -> MutexGuard<'_, Presenter> {
+        // See `lock` for why a poisoned lock is recovered.
+        self.presenter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// A map from dispatch keys to entries.
@@ -80,17 +153,10 @@ impl<T> Table<T> {
     }
 
     /// Returns the entry stored under `key`.
+    #[inline]
     pub(super) fn get(&self, key: DispatchKey) -> Option<&T> {
         self.entries
             .iter()
-            .find_map(|(candidate, entry)| (*candidate == key).then_some(entry))
-    }
-
-    /// Returns the entry stored under `key`, for updating.
-    #[inline]
-    pub(super) fn get_mut(&mut self, key: DispatchKey) -> Option<&mut T> {
-        self.entries
-            .iter_mut()
             .find_map(|(candidate, entry)| (*candidate == key).then_some(entry))
     }
 
@@ -109,12 +175,10 @@ impl<T> Table<T> {
 pub(super) struct Registry {
     /// Live instances.
     pub(super) instances: Table<InstanceEntry>,
-    /// Live devices.
-    pub(super) devices: Table<DeviceEntry>,
+    /// Live devices. Shared, so that a hook can let go of the registry before it does its work.
+    pub(super) devices: Table<Arc<DeviceState>>,
 }
 
-// ponytail: one process-wide lock. It is uncontended unless a game presents from several queues at
-// once; move the pacer behind per-device atomics if a profile ever shows it.
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     instances: Table::new(),
     devices: Table::new(),
@@ -122,10 +186,22 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
 
 /// Locks the registry.
 ///
-/// Never call into the next layer while holding the guard: the next layer may re-enter a hook.
+/// Hold the guard only for a lookup. Never call into the next layer while holding it.
 #[inline]
 pub(super) fn lock() -> MutexGuard<'static, Registry> {
     // A poisoned lock means a hook panicked, which aborts the process before anyone gets here.
     // Recovering the guard keeps this path free of a second panic all the same.
     REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Returns the state of the device that `handle`, a device or one of its queues, belongs to.
+///
+/// # Safety
+///
+/// `handle` must be a valid, non-null handle.
+#[inline]
+pub(super) unsafe fn device_of<H: Dispatchable>(handle: H) -> Option<Arc<DeviceState>> {
+    // SAFETY: The caller guarantees a valid handle.
+    let key = unsafe { DispatchKey::of(handle) };
+    lock().devices.get(key).cloned()
 }

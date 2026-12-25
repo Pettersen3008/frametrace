@@ -25,10 +25,47 @@ A change to the presentation path needs a before and after number from the overh
 cargo test --release -- --ignored --nocapture present_hook_overhead
 ```
 
+## Seeing the HUD without a game
+
+`examples/headless.rs` presents frames to a headless surface and saves the last one, so the HUD
+can be checked on any machine with a Vulkan driver, over SSH included:
+
+```sh
+cargo build --release
+FRAMETRACE=1 cargo run --release --example headless -- frame.bmp
+```
+
+Run it with the Vulkan validation layers when a change touches the renderer. FrameTrace sits
+above them in the layer chain, so they check every Vulkan call the HUD makes:
+
+```sh
+FRAMETRACE=1 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+    cargo run --release --example headless -- frame.bmp
+```
+
+The tool reads the image back after presenting it, which the validation layers report once as
+`non-acquired-swapchain-image-used`. Any other message is a bug in the change.
+
+To run a build without installing it, point the loader at a copy of `manifest/frametrace.json`
+whose `library_path` names the built library, with `VK_ADD_IMPLICIT_LAYER_PATH`.
+
+## Generated files
+
+- `assets/glyphs.r8` and `src/overlay/font_data.rs` come from `tools/bake_atlas.py`, which needs
+  the [Geist fonts](https://github.com/vercel/geist-font/releases), Pillow and fontTools. Run it
+  when the HUD needs a new text style or character.
+- `shaders/*.spv` come from `tools/compile_shaders.sh`, which needs `glslangValidator`. Run it
+  after editing the GLSL.
+
+Both outputs are committed, so building the layer needs neither tool.
+
 ## Rules for the presentation path
 
-Code that runs inside `vkQueuePresentKHR` must not allocate, block, perform I/O or panic. A panic
-that reaches a hook aborts the game.
+Code that runs inside `vkQueuePresentKHR` must not allocate, block, perform I/O or panic once the
+first frame has set things up. A panic that reaches a hook aborts the game.
+
+The HUD must never break a game. If a Vulkan call fails, or a swapchain is of a kind the HUD does
+not handle, the HUD is left out and the present goes through untouched.
 
 ## Code style
 
@@ -39,7 +76,8 @@ enables the lints the kernel builds with.
   `unsafe fn` has a `# Safety` section that says what the caller must guarantee.
 - A type with invariants states them under `# Invariants`. Code that establishes or relies on one
   says so in an `// INVARIANT:` comment.
-- `unsafe` code lives in `src/layer` and `src/vk.rs`. The other modules forbid it.
+- `unsafe` code lives in `src/layer` and in the Vulkan half of `src/overlay` (`gpu`, `shared`,
+  `target`). The statistics, the settings and the report forbid it.
 - Imports are laid out one per line, with a trailing `//` after the last one so that `rustfmt`
   keeps the layout.
 - A number with a meaning gets a named constant and a comment that says where it comes from.
@@ -47,8 +85,9 @@ enables the lints the kernel builds with.
 
 ## Dependencies
 
-The layer has none, and each new one needs a reason a reviewer can check. A dependency is loaded
-into every game the layer is enabled for.
+The layer has one, `ash`, which provides the Vulkan definitions and has no dependencies of its
+own. Each new one needs a reason a reviewer can check. A dependency is loaded into every game the
+layer is enabled for.
 
 ## Tests
 
