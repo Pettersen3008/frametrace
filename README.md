@@ -20,15 +20,19 @@ hardware figures come from sample data, because the capture machine is a Mac.
 
 ## Status
 
-Early. Everything below is built and tested as far as it can be without the target hardware:
+Early, and it works on the one Linux machine it has run on: a Radeon RX 9070 XT with Mesa RADV
+and a Ryzen 7 9800X3D, on Arch Linux.
 
+- It draws the HUD in `vkcube` under Wayland and on a headless surface, with real GPU, CPU and
+  video memory figures.
+- The frame limiter holds 240 FPS at a median frame time of 4.17 ms, with a 99th percentile of
+  4.43 ms.
 - The tests exercise the layer against a fake Vulkan loader and pass under Miri.
-- The HUD has run on one driver (MoltenVK) with the Vulkan validation layers, which report
-  nothing from the layer.
-- The settings page has been rendered in Chrome and its server checked against requests without
+- The Vulkan validation layers report nothing from the layer on MoltenVK. On RADV they found a
+  semaphore that was reused too early, which is fixed.
+- The settings page has been rendered in Chrome, and its server checked against requests without
   its token, with a wrong token and from another host name.
-- **It has not run in a game on Linux yet.** The hardware rows read Linux kernel files and have
-  only been tested against sample copies of them.
+- **It has not run in a game yet**, and not on an Intel or NVIDIA GPU.
 
 ## What the HUD shows
 
@@ -178,16 +182,17 @@ Turn off the game's own frame cap and vertical sync when you use it.
 
 ## Overhead
 
-Measuring adds about 50 ns to each `vkQueuePresentKHR` call on an Apple M-series laptop, against
-a budget of 1 µs:
+Measuring adds 47 ns to each `vkQueuePresentKHR` call on a Ryzen 7 9800X3D, against a budget of
+1 µs:
 
 ```sh
 cargo test --release -- --ignored --nocapture present_hook_overhead
 ```
 
 Drawing the HUD adds one small command buffer and one queue submission per frame. Hardware
-figures and the settings file are read on a background thread, once a second. What the HUD costs in a game has not
-been measured yet, so measure on the machine you play on before quoting a number.
+figures and the settings file are read on a background thread, once a second. With the HUD on,
+`vkcube` runs at about 27,000 frames per second on that machine, so a whole frame, HUD included,
+takes under 40 µs there. What the HUD costs in a game has not been measured yet.
 
 ## Development
 
