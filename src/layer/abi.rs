@@ -43,6 +43,8 @@ pub(crate) mod command {
     pub(crate) const GET_SWAPCHAIN_IMAGES_KHR: &CStr = c"vkGetSwapchainImagesKHR";
     /// `vkQueuePresentKHR`.
     pub(crate) const QUEUE_PRESENT_KHR: &CStr = c"vkQueuePresentKHR";
+    /// `vkGetPhysicalDeviceProperties`.
+    pub(crate) const GET_PHYSICAL_DEVICE_PROPERTIES: &CStr = c"vkGetPhysicalDeviceProperties";
     /// `vkGetPhysicalDeviceMemoryProperties`.
     pub(crate) const GET_PHYSICAL_DEVICE_MEMORY_PROPERTIES: &CStr =
         c"vkGetPhysicalDeviceMemoryProperties";

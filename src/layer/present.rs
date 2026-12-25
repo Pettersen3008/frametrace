@@ -7,6 +7,7 @@ use std::time::Instant;
 use ash::vk;
 
 use super::registry;
+use crate::limiter;
 
 /// Hook for `vkGetDeviceQueue`. Notes which family the queue belongs to.
 ///
@@ -137,7 +138,8 @@ pub(super) unsafe extern "system" fn destroy_swapchain(
 ///
 /// This runs once per frame on the game's presentation thread. Measuring reads the clock, takes
 /// two uncontended locks and updates a few counters. Drawing the HUD adds one small command
-/// buffer and one queue submission.
+/// buffer and one queue submission. With a frame limit set, the hook then waits for the next
+/// frame's start.
 ///
 /// # Safety
 ///
@@ -171,7 +173,7 @@ pub(super) unsafe extern "system" fn queue_present(
         })
     };
 
-    match drawn {
+    let result = match drawn {
         Some(drawn) => {
             // The HUD's submission has taken over the application's semaphores, and the present
             // waits for the HUD in their place.
@@ -187,5 +189,13 @@ pub(super) unsafe extern "system" fn queue_present(
         // SAFETY: `next` is the next layer's `vkQueuePresentKHR`, called with the arguments this
         // hook received.
         None => unsafe { next(queue, present_info) },
+    };
+
+    // The limiter waits here, after the frame is on its way, so that the game starts its next
+    // frame, and reads its input for it, as late as the frame rate allows.
+    if let Some(start) = state.next_frame_start() {
+        limiter::wait_until(start);
     }
+
+    result
 }

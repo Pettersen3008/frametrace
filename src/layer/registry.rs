@@ -2,11 +2,14 @@
 
 //! What the layer remembers about the instances and devices that pass through it.
 
-use std::sync::{
-    Arc,
-    Mutex,
-    MutexGuard,
-    PoisonError, //
+use std::{
+    sync::{
+        Arc,
+        Mutex,
+        MutexGuard,
+        PoisonError, //
+    },
+    time::Instant,
 };
 
 use ash::vk::{
@@ -15,6 +18,7 @@ use ash::vk::{
 };
 
 use crate::{
+    limiter::Limiter,
     metrics::FrameStats,
     overlay::Overlay, //
 };
@@ -103,12 +107,20 @@ pub(super) struct DeviceState {
     /// The commands of the layer below. Fixed once the device exists.
     pub(super) next: NextDevice,
     presenter: Mutex<Presenter>,
+    /// The frame limiter, if the user set a frame rate. It has a lock of its own so that waiting
+    /// for the next frame never holds up the presenter.
+    limiter: Option<Mutex<Limiter>>,
 }
 
 impl DeviceState {
     /// Creates the state of a new device.
-    pub(super) fn new(next: NextDevice, overlay: Option<Overlay>) -> Self {
+    pub(super) fn new(
+        next: NextDevice,
+        overlay: Option<Overlay>,
+        limiter: Option<Limiter>,
+    ) -> Self {
         Self {
+            limiter: limiter.map(Mutex::new),
             next,
             presenter: Mutex::new(Presenter {
                 stats: FrameStats::new(),
@@ -127,6 +139,21 @@ impl DeviceState {
         self.presenter
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl DeviceState {
+    /// Returns when the next frame may start, given that a frame has just been presented.
+    ///
+    /// Returns `None` if the frame rate is not limited, without reading the clock.
+    #[inline]
+    pub(super) fn next_frame_start(&self) -> Option<Instant> {
+        let mut limiter = self
+            .limiter
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Some(limiter.next_start(Instant::now()))
     }
 }
 

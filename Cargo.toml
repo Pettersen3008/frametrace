@@ -1,8 +1,8 @@
 [package]
 name = "frametrace"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-description = "Frame pacing instrumentation and HUD for Vulkan games on Linux"
+description = "Frame pacing HUD and frame limiter for Vulkan games on Linux"
 license = "MIT"
 repository = "https://github.com/Pettersen3008/frametrace"
 readme = "README.md"

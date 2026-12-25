@@ -30,6 +30,8 @@ use super::{
         MONO_400_12,
         MONO_400_13,
         MONO_400_15,
+        MONO_500_16,
+        MONO_500_17,
         MONO_500_40, //
     },
     geometry::{
@@ -37,10 +39,14 @@ use super::{
         Geometry, //
     },
 };
-use crate::metrics::{
-    SPIKE_FACTOR,
-    Snapshot,
-    Timeline, //
+use crate::{
+    config::Preset,
+    metrics::{
+        SPIKE_FACTOR,
+        Snapshot,
+        Timeline, //
+    },
+    telemetry::Reading,
 };
 
 /// Width of the panel, border included.
@@ -125,11 +131,39 @@ const SPIKE_DOT_COLUMN: f32 = 18.0;
 /// A spike older than this is no longer shown.
 const SPIKE_DISPLAY: Duration = Duration::from_secs(30);
 
+/// Height of one hardware row: the taller of its caption and its value.
+const HARDWARE_ROW_HEIGHT: f32 = 16.0;
+/// Vertical space between two hardware rows.
+const HARDWARE_ROW_GAP: f32 = 8.0;
+/// Width reserved for a hardware row's caption.
+const HARDWARE_CAPTION_WIDTH: f32 = 34.0;
+/// Width reserved for a hardware row's value.
+const HARDWARE_VALUE_WIDTH: f32 = 92.0;
+/// Horizontal space between the parts of a hardware row.
+const HARDWARE_GAP: f32 = 10.0;
+/// Thickness of a load bar.
+const BAR_HEIGHT: f32 = 2.0;
+/// The unfilled part of a load bar.
+const BAR_TRACK: Color = Color::rgb(255, 255, 255).with_opacity(0.10);
+
+/// Radius of the corners of the Minimal and Compact presets.
+const STRIP_RADIUS: f32 = 6.0;
+/// Letter spacing of the frame rate in the Minimal preset: -0.02 em at 17 px.
+const MINIMAL_RATE_SPACING: f32 = -0.34;
+/// What a preset shows in place of a figure that is not known yet.
+const UNKNOWN: &str = "--";
+
 /// Milliseconds in a second, for display.
 const MILLIS_PER_SEC: f32 = 1000.0;
+/// Bytes in a gibibyte, which graphics memory is advertised in under the name gigabyte.
+const BYTES_PER_GIB: f64 = (1_u64 << 30) as f64;
 
 /// What the HUD shows.
 pub(super) struct Content<'a> {
+    /// Which layout to use.
+    pub(super) preset: Preset,
+    /// The latest hardware sample. Figures the system does not provide are left out.
+    pub(super) hardware: Reading,
     /// The pacing figures, once enough frames have been seen.
     pub(super) snapshot: Option<Snapshot>,
     /// The last two seconds of frame times.
@@ -146,9 +180,19 @@ pub(super) struct Content<'a> {
     pub(super) opacity: f32,
 }
 
-/// Replaces `geometry` with the HUD panel for `content` and returns the panel's size.
+/// Replaces `geometry` with the HUD for `content` and returns the HUD's size.
 pub(super) fn build(geometry: &mut Geometry, content: &Content<'_>) -> [f32; 2] {
     geometry.clear();
+
+    match content.preset {
+        Preset::Minimal => minimal(geometry, content),
+        Preset::Compact => compact(geometry, content),
+        Preset::Standard => standard(geometry, content),
+    }
+}
+
+/// The full panel. Returns its size.
+fn standard(geometry: &mut Geometry, content: &Content<'_>) -> [f32; 2] {
     // The panel is drawn first and sized last, once the sections have been laid out below it.
     geometry.rounded(
         [0.0; 4],
@@ -163,10 +207,193 @@ pub(super) fn build(geometry: &mut Geometry, content: &Content<'_>) -> [f32; 2] 
     y = rate(geometry, y, content.snapshot) + SECTION_GAP;
     y = graph(geometry, y, content) + SECTION_GAP;
     y = figures(geometry, y, content.snapshot) + SECTION_GAP;
+    if let Some(bottom) = hardware(geometry, y, content.hardware) {
+        y = bottom + SECTION_GAP;
+    }
     y = spike(geometry, y, content.spike) + SECTION_GAP;
     y = footer(geometry, y, content);
 
     let size = [PANEL_WIDTH, y + PADDING_Y];
+    geometry.resize_first([0.0, 0.0, size[0], size[1]]);
+    size
+}
+
+/// The smallest preset: the frame rate alone. Returns its size.
+fn minimal(geometry: &mut Geometry, content: &Content<'_>) -> [f32; 2] {
+    /// Space between the pill's edge and its content, horizontally and vertically.
+    const PADDING: [f32; 2] = [11.0, 7.0];
+    /// Space between the frame rate and its unit.
+    const GAP: f32 = 6.0;
+
+    let rate = content.snapshot.map(|snapshot| {
+        label(format_args!(
+            "{:.0}",
+            snapshot.frame_time.as_secs_f32().recip()
+        ))
+    });
+    let groups = [
+        Some([
+            Run::new(
+                &MONO_500_17,
+                rate.as_ref().map_or(UNKNOWN, Label::as_str),
+                TEXT,
+            )
+            .spaced(MINIMAL_RATE_SPACING),
+            Run::EMPTY,
+        ]),
+        Some([
+            Run::new(&GEIST_500_10, "FPS", MUTED).spaced(UNIT_SPACING),
+            Run::EMPTY,
+        ]),
+    ];
+
+    strip(geometry, content.opacity, PADDING, GAP, &groups)
+}
+
+/// One line of figures for a screen edge. Returns its size.
+fn compact(geometry: &mut Geometry, content: &Content<'_>) -> [f32; 2] {
+    /// Space between the bar's edge and its content, horizontally and vertically.
+    const PADDING: [f32; 2] = [14.0, 8.0];
+    /// Space between two figures.
+    const GAP: f32 = 16.0;
+
+    let figures = content.snapshot.map(|snapshot| {
+        let frame_time = snapshot.frame_time.as_secs_f32();
+        [
+            label(format_args!("{:.0}", frame_time.recip())),
+            label(format_args!("{:.2}", frame_time * MILLIS_PER_SEC)),
+            label(format_args!("{:.0}", snapshot.p99.as_secs_f32().recip())),
+        ]
+    });
+    let figure = |index: usize| {
+        figures
+            .as_ref()
+            .and_then(|figures| figures.get(index))
+            .map_or(UNKNOWN, Label::as_str)
+    };
+    let gpu = content
+        .hardware
+        .gpu_load
+        .map(|load| label(format_args!("{load}%")));
+    let cpu = content
+        .hardware
+        .cpu_load
+        .map(|load| label(format_args!("{load}%")));
+    /// Returns the caption and the value of a load figure, if the system provides it.
+    fn load<'a>(caption: &'static str, value: &'a Option<Label>) -> Option<[Run<'a>; 2]> {
+        let value = value.as_ref()?;
+        Some([
+            Run::new(&GEIST_400_10, caption, DIM),
+            Run::new(&MONO_400_13, value.as_str(), TEXT),
+        ])
+    }
+
+    let groups = [
+        Some([
+            Run::new(&MONO_500_16, figure(0), TEXT),
+            Run::new(&GEIST_400_10, " FPS", DIM),
+        ]),
+        Some([
+            Run::new(&MONO_400_13, figure(1), TEXT),
+            Run::new(&GEIST_400_10, " ms", DIM),
+        ]),
+        Some([
+            Run::new(&MONO_400_13, figure(2), TEXT),
+            Run::new(&GEIST_400_10, " 1% low", DIM),
+        ]),
+        load("GPU ", &gpu),
+        load("CPU ", &cpu),
+    ];
+
+    strip(geometry, content.opacity, PADDING, GAP, &groups)
+}
+
+/// A piece of text in one style, as part of a [`strip`].
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    face: &'static Face,
+    text: &'a str,
+    letter_spacing: f32,
+    color: Color,
+}
+
+impl<'a> Run<'a> {
+    /// A run that draws nothing, for a group with a single piece of text.
+    const EMPTY: Self = Self::new(&GEIST_400_10, "", DIM);
+
+    const fn new(face: &'static Face, text: &'a str, color: Color) -> Self {
+        Self {
+            face,
+            text,
+            letter_spacing: 0.0,
+            color,
+        }
+    }
+
+    /// Returns this run with `letter_spacing` added after every character.
+    const fn spaced(mut self, letter_spacing: f32) -> Self {
+        self.letter_spacing = letter_spacing;
+        self
+    }
+
+    fn width(&self) -> f32 {
+        self.face.width(self.text, self.letter_spacing)
+    }
+}
+
+/// Lays out groups of text on one shared baseline inside a small rounded panel.
+///
+/// The runs of a group follow each other directly, and `gap` separates the groups. A group that
+/// is `None` is left out. Returns the size of the panel.
+fn strip(
+    geometry: &mut Geometry,
+    opacity: f32,
+    padding: [f32; 2],
+    gap: f32,
+    groups: &[Option<[Run<'_>; 2]>],
+) -> [f32; 2] {
+    let runs = || {
+        groups
+            .iter()
+            .flatten()
+            .flatten()
+            .filter(|run| !run.text.is_empty())
+    };
+    let above = runs().map(|run| run.face.ascent).max().unwrap_or(0);
+    let below = runs().map(|run| run.face.descent).max().unwrap_or(0);
+    let baseline = padding[1] + f32::from(above);
+
+    geometry.rounded(
+        [0.0; 4],
+        STRIP_RADIUS,
+        PANEL_FILL.with_opacity(opacity),
+        HAIRLINE,
+        PANEL_BORDER,
+    );
+
+    let mut pen = padding[0];
+    for (index, group) in groups.iter().flatten().enumerate() {
+        if index > 0 {
+            pen += gap;
+        }
+        let mut x = pen.round();
+        for run in group {
+            x = geometry.text(
+                run.face,
+                run.text,
+                x,
+                baseline,
+                run.letter_spacing,
+                run.color,
+            );
+        }
+        pen += group.iter().map(Run::width).sum::<f32>();
+    }
+
+    let size = [
+        (pen + padding[0]).ceil(),
+        baseline + f32::from(below) + padding[1],
+    ];
     geometry.resize_first([0.0, 0.0, size[0], size[1]]);
     size
 }
@@ -327,6 +554,98 @@ fn figures(geometry: &mut Geometry, top: f32, snapshot: Option<Snapshot>) -> f32
     top + caption_line + CAPTION_GAP + value_line
 }
 
+/// GPU load, CPU load and video memory, one row each. Returns the bottom edge of the section, or
+/// `None` if the system provides none of the figures.
+fn hardware(geometry: &mut Geometry, top: f32, reading: Reading) -> Option<f32> {
+    let degrees = |temperature: Option<u16>| {
+        temperature.map_or_else(
+            || label(format_args!("")),
+            |temperature| label(format_args!("  {temperature}\u{b0}C")),
+        )
+    };
+    let memory = reading.vram_used.zip(reading.vram_total);
+    // CAST: Byte counts of graphics memory are far within `f64` precision.
+    let gibibytes = |bytes: u64| bytes as f64 / BYTES_PER_GIB;
+
+    // Each row: its caption, its value, a dimmer detail after the value, and how full its bar is.
+    let rows = [
+        reading.gpu_load.map(|load| {
+            (
+                "GPU",
+                label(format_args!("{load}%")),
+                degrees(reading.gpu_temperature),
+                f32::from(load) / 100.0,
+            )
+        }),
+        reading.cpu_load.map(|load| {
+            (
+                "CPU",
+                label(format_args!("{load}%")),
+                degrees(reading.cpu_temperature),
+                f32::from(load) / 100.0,
+            )
+        }),
+        memory.filter(|&(_, total)| total > 0).map(|(used, total)| {
+            (
+                "VRAM",
+                label(format_args!("{:.1}", gibibytes(used))),
+                label(format_args!(" / {:.0} GB", gibibytes(total))),
+                // CAST: A ratio between zero and one.
+                (used as f64 / total as f64) as f32,
+            )
+        }),
+    ];
+    if rows.iter().all(Option::is_none) {
+        return None;
+    }
+
+    geometry.solid([PADDING_X, top, CONTENT_WIDTH, HAIRLINE], RULE);
+    let mut row_top = top + HAIRLINE + RULE_PADDING;
+    let bar_left = PADDING_X + HARDWARE_CAPTION_WIDTH + HARDWARE_GAP;
+    let bar_width =
+        CONTENT_WIDTH - HARDWARE_CAPTION_WIDTH - HARDWARE_VALUE_WIDTH - 2.0 * HARDWARE_GAP;
+
+    for (caption, value, detail, fill) in rows.into_iter().flatten() {
+        let bar_top = row_top + (HARDWARE_ROW_HEIGHT - BAR_HEIGHT) / 2.0;
+        let bar = [bar_left, bar_top, bar_width, BAR_HEIGHT];
+        let filled = [
+            bar_left,
+            bar_top,
+            bar_width * fill.clamp(0.0, 1.0),
+            BAR_HEIGHT,
+        ];
+        let value_baseline = row_top + centered_baseline(&MONO_400_12, HARDWARE_ROW_HEIGHT);
+        let value_left = PANEL_WIDTH
+            - PADDING_X
+            - MONO_400_12.width(value.as_str(), 0.0)
+            - MONO_400_12.width(detail.as_str(), 0.0);
+
+        geometry.text(
+            &GEIST_400_10,
+            caption,
+            PADDING_X,
+            row_top + centered_baseline(&GEIST_400_10, HARDWARE_ROW_HEIGHT),
+            0.0,
+            DIM,
+        );
+        geometry.rounded(bar, BAR_HEIGHT / 2.0, BAR_TRACK, 0.0, Color::TRANSPARENT);
+        geometry.rounded(filled, BAR_HEIGHT / 2.0, MUTED, 0.0, Color::TRANSPARENT);
+        let pen = geometry.text(
+            &MONO_400_12,
+            value.as_str(),
+            value_left,
+            value_baseline,
+            0.0,
+            TEXT,
+        );
+        geometry.text(&MONO_400_12, detail.as_str(), pen, value_baseline, 0.0, DIM);
+
+        row_top += HARDWARE_ROW_HEIGHT + HARDWARE_ROW_GAP;
+    }
+
+    Some(row_top - HARDWARE_ROW_GAP)
+}
+
 /// The latest spike. Returns the bottom edge of the section.
 fn spike(geometry: &mut Geometry, top: f32, spike: Option<(Duration, Duration)>) -> f32 {
     geometry.solid([PADDING_X, top, CONTENT_WIDTH, HAIRLINE], RULE);
@@ -471,39 +790,54 @@ mod tests {
         *, //
     };
 
-    /// The height of the panel in the design, with every section shown.
+    /// The height of the panel in the design, without the hardware rows.
     const DESIGN_HEIGHT: f32 = 256.0;
+    /// The height the three hardware rows add: a gap, a rule, its padding, and the rows.
+    const HARDWARE_HEIGHT: f32 = 12.0 + 1.0 + 12.0 + 3.0 * 16.0 + 2.0 * 8.0;
 
-    #[test]
-    fn given_a_running_game_when_built_then_the_panel_has_the_designs_size_and_holds_everything() {
+    /// A timeline of steady 2 ms frames.
+    fn steady_timeline() -> Timeline {
         let mut timeline = Timeline::new();
         let mut now = Instant::now();
         for _ in 0..2000 {
             now += Duration::from_millis(2);
             timeline.record(now, Duration::from_millis(2));
         }
-        let content = Content {
+        timeline
+    }
+
+    /// The content of a running game, with every figure known.
+    fn running_game(timeline: &Timeline, preset: Preset) -> Content<'_> {
+        Content {
+            preset,
+            hardware: Reading {
+                gpu_load: Some(74),
+                gpu_temperature: Some(58),
+                cpu_load: Some(32),
+                cpu_temperature: Some(62),
+                vram_used: Some(4_080_218_931),
+                vram_total: Some(17_163_091_968),
+            },
             snapshot: Some(Snapshot {
                 frame_time: Duration::from_micros(2053),
                 typical: Duration::from_millis(2),
                 p99: Duration::from_micros(2930),
                 p99_9: Duration::from_micros(3500),
             }),
-            timeline: &timeline,
+            timeline,
             spike: Some((Duration::from_micros(23_400), Duration::from_millis(800))),
             resolution: [2560, 1440],
             present_mode: "Immediate",
             engine: "DXVK 2.7",
             opacity: 0.86,
-        };
-        let mut geometry = Geometry::new();
+        }
+    }
 
-        let size = build(&mut geometry, &content);
-
-        assert_eq!(size, [PANEL_WIDTH, DESIGN_HEIGHT]);
+    /// Asserts that the first shape is a backdrop of `size` and that every shape lies within it.
+    fn assert_contained(geometry: &Geometry, size: [f32; 2]) {
         assert_eq!(
-            geometry.quads().first().map(|panel| panel.rect),
-            Some([0.0, 0.0, PANEL_WIDTH, DESIGN_HEIGHT])
+            geometry.quads().first().map(|backdrop| backdrop.rect),
+            Some([0.0, 0.0, size[0], size[1]])
         );
         for quad in geometry.quads() {
             let [x, y, third, fourth] = quad.rect;
@@ -512,12 +846,56 @@ mod tests {
             } else {
                 (x + third, y + fourth)
             };
-            assert!(x >= 0.0 && y >= 0.0, "{quad:?} starts outside the panel");
+            assert!(x >= 0.0 && y >= 0.0, "{quad:?} starts outside the HUD");
             assert!(
-                right <= PANEL_WIDTH && bottom <= DESIGN_HEIGHT,
-                "{quad:?} ends outside the panel"
+                right <= size[0] && bottom <= size[1],
+                "{quad:?} ends outside the HUD"
             );
         }
+    }
+
+    #[test]
+    fn given_a_running_game_when_built_then_the_panel_has_the_designs_size_and_holds_everything() {
+        let timeline = steady_timeline();
+        let mut geometry = Geometry::new();
+
+        let size = build(&mut geometry, &running_game(&timeline, Preset::Standard));
+
+        assert_eq!(size, [PANEL_WIDTH, DESIGN_HEIGHT + HARDWARE_HEIGHT]);
+        assert_contained(&geometry, size);
+    }
+
+    #[test]
+    fn given_a_system_without_telemetry_when_built_then_the_hardware_rows_are_left_out() {
+        let timeline = steady_timeline();
+        let content = Content {
+            hardware: Reading::default(),
+            ..running_game(&timeline, Preset::Standard)
+        };
+        let mut geometry = Geometry::new();
+
+        let size = build(&mut geometry, &content);
+
+        assert_eq!(size, [PANEL_WIDTH, DESIGN_HEIGHT]);
+        assert_contained(&geometry, size);
+    }
+
+    #[test]
+    fn given_the_small_presets_when_built_then_each_is_one_line_that_holds_its_text() {
+        // The line heights the design gives the two presets: the tallest text plus the padding.
+        const MINIMAL_HEIGHT: f32 = 7.0 + 17.0 + 5.0 + 7.0;
+        const COMPACT_HEIGHT: f32 = 8.0 + 16.0 + 5.0 + 8.0;
+        let timeline = steady_timeline();
+        let mut geometry = Geometry::new();
+
+        let minimal = build(&mut geometry, &running_game(&timeline, Preset::Minimal));
+        assert_eq!(minimal[1], MINIMAL_HEIGHT);
+        assert_contained(&geometry, minimal);
+
+        let compact = build(&mut geometry, &running_game(&timeline, Preset::Compact));
+        assert_eq!(compact[1], COMPACT_HEIGHT);
+        assert!(compact[0] > minimal[0]);
+        assert_contained(&geometry, compact);
     }
 
     #[test]

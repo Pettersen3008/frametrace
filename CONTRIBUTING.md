@@ -49,6 +49,13 @@ The tool reads the image back after presenting it, which the validation layers r
 To run a build without installing it, point the loader at a copy of `manifest/frametrace.json`
 whose `library_path` names the built library, with `VK_ADD_IMPLICIT_LAYER_PATH`.
 
+`FRAMETRACE_CONFIG` names a settings file to use in place of the one in `~/.config`, which is
+how to try a preset or a position.
+
+The hardware rows read files under `/sys` and `/proc`. `FRAMETRACE_SYSFS_ROOT` points the layer
+at another root, so a directory with copies of those files stands in for hardware you do not
+have. The tests in `src/telemetry.rs` build such a directory and show which files matter.
+
 ## Generated files
 
 - `assets/glyphs.r8` and `src/overlay/font_data.rs` come from `tools/bake_atlas.py`, which needs
@@ -62,7 +69,11 @@ Both outputs are committed, so building the layer needs neither tool.
 ## Rules for the presentation path
 
 Code that runs inside `vkQueuePresentKHR` must not allocate, block, perform I/O or panic once the
-first frame has set things up. A panic that reaches a hook aborts the game.
+first frame has set things up. A panic that reaches a hook aborts the game. The one exception is
+the frame limiter, whose job is to wait.
+
+Anything that reads a file belongs on the telemetry thread, which hands the presentation path a
+copy of its latest sample.
 
 The HUD must never break a game. If a Vulkan call fails, or a swapchain is of a kind the HUD does
 not handle, the HUD is left out and the present goes through untouched.
@@ -77,7 +88,7 @@ enables the lints the kernel builds with.
 - A type with invariants states them under `# Invariants`. Code that establishes or relies on one
   says so in an `// INVARIANT:` comment.
 - `unsafe` code lives in `src/layer` and in the Vulkan half of `src/overlay` (`gpu`, `shared`,
-  `target`). The statistics, the settings and the report forbid it.
+  `target`). The statistics, the telemetry, the limiter, the settings and the report forbid it.
 - Imports are laid out one per line, with a trailing `//` after the last one so that `rustfmt`
   keeps the layout.
 - A number with a meaning gets a named constant and a comment that says where it comes from.

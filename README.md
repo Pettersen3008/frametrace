@@ -1,21 +1,32 @@
 # FrameTrace
 
-A Vulkan layer that measures frame pacing in games on Linux and draws it on screen, including in
-Windows games that run through Proton and DXVK. It is written in Rust, with one dependency.
+A Vulkan layer for Linux that measures frame pacing in games, draws it on screen and can cap the
+frame rate. It works in native Vulkan games and in Windows games that run through Proton and
+DXVK. It is written in Rust, with one dependency.
 
-![The FrameTrace HUD](docs/hud.png)
+![The Standard preset: frame rate, frame-time graph, lows, hardware load and the latest spike](docs/standard.png)
 
-This image is a frame the layer drew, captured by the test tool in this repository on a headless
-surface. The numbers are the test tool's, not a game's.
+## Presets
+
+| Preset | What it shows |
+| --- | --- |
+| **Standard** | Everything, in the panel above. |
+| **Compact** | One line for a screen edge.<br>![The Compact preset](docs/compact.png) |
+| **Minimal** | The frame rate alone.<br>![The Minimal preset](docs/minimal.png) |
+
+These images are frames the layer drew, captured by the test tool in this repository on a
+headless surface, shown at twice their size. The frame rates are the test tool's, and the
+hardware figures come from sample data, because the capture machine is a Mac.
 
 ## Status
 
-Early. The layer measures, draws the HUD and reads a settings file. The tests exercise it against
-a fake Vulkan loader and pass under Miri, and the HUD has been checked on one driver (MoltenVK)
-with the Vulkan validation layers. It has not been run in a game on Linux yet.
+Early. Everything below is built and tested as far as it can be without the target hardware:
 
-Not built yet: the compact presets, HUD scaling, hardware telemetry (GPU, CPU, VRAM) and causes
-for spikes.
+- The tests exercise the layer against a fake Vulkan loader and pass under Miri.
+- The HUD has run on one driver (MoltenVK) with the Vulkan validation layers, which report
+  nothing from the layer.
+- **It has not run in a game on Linux yet.** The hardware rows read Linux kernel files and have
+  only been tested against sample copies of them.
 
 ## What the HUD shows
 
@@ -24,8 +35,12 @@ for spikes.
   line is twice that, and a frame that crosses it is a spike and gets an orange marker.
 - **1% low and 0.1% low**: the frame rate at the 99th and the 99.9th percentile frame time of the
   last 10 to 20 seconds. **P99** is that 99th percentile frame time itself.
+- **GPU load, GPU temperature and video memory**, on AMD GPUs with the `amdgpu` driver.
+- **CPU load and temperature.**
 - **The latest spike**: how long the frame took and how long ago it was.
 - **The present mode**, and the engine the game reports, such as `DXVK 2.7`.
+
+A row whose figures the system does not provide is left out.
 
 When the game destroys its Vulkan device, the layer also prints a summary of the whole session to
 standard error:
@@ -55,24 +70,39 @@ FRAMETRACE=1 vkcube
 
 In Steam, set the launch options of a game to `FRAMETRACE=1 %command%`.
 
-`FRAMETRACE_OVERLAY=0` turns the HUD off and keeps the measuring and the summary.
+`FRAMETRACE_OVERLAY=0` turns the HUD off and keeps the measuring, the limiter and the summary.
 
 ## Settings
 
-The layer reads `~/.config/frametrace/frametrace.toml` if it exists. Every key is optional:
+The layer reads `~/.config/frametrace/frametrace.toml` when a game starts, if the file exists.
+Every key is optional:
 
 ```toml
 [overlay]
 enabled  = true          # false measures without drawing
+preset   = "standard"    # "standard", "compact" or "minimal"
 position = "top-left"    # top-, middle- or bottom- with left, center or right, or "center"
 opacity  = 0.86          # of the HUD's background, 0.0 to 1.0
+
+[limiter]
+fps = 480                # hold the game to this frame rate, 0 for no limit
 ```
+
+### The frame limiter
+
+The limiter waits after each frame has been handed to the driver, so the game reads its input for
+the next frame as late as the frame rate allows. On a 240 Hz display, a limit of twice the
+refresh rate keeps latency low without running the GPU flat out.
+
+Turn off the game's own frame cap and vertical sync when you use it.
 
 ## Limits
 
-- No HUD on HDR swapchains. The layer still measures.
+- No HUD on HDR swapchains. The layer still measures and limits.
+- The HUD has one size. It is drawn for 1440p and is not scaled for other resolutions.
 - On swapchains with an sRGB format, the HUD's background blends in linear light and looks a
-  little more transparent than in the design.
+  little more transparent than in the images above.
+- GPU figures need an AMD GPU. There is no reason for a spike next to its duration yet.
 - A game that is killed, instead of shutting down its device, prints no summary.
 - Some games with anti-cheat refuse Vulkan layers. See [SECURITY.md](SECURITY.md).
 
@@ -85,25 +115,27 @@ a budget of 1 µs:
 cargo test --release -- --ignored --nocapture present_hook_overhead
 ```
 
-Drawing the HUD adds one small command buffer and one queue submission per frame. What that
-costs in a game has not been measured yet, so measure on the machine you play on before quoting
-a number.
+Drawing the HUD adds one small command buffer and one queue submission per frame. Hardware
+figures are read on a background thread, once a second. What the HUD costs in a game has not
+been measured yet, so measure on the machine you play on before quoting a number.
 
 ## Development
 
 ```
-src/lib.rs          The exported entry point and the crate overview.
-src/layer/          The loader interface and the command hooks.
-src/metrics/        Allocation-free frame-time statistics.
-src/overlay/        The HUD: layout, glyphs and the Vulkan renderer.
-src/config.rs       The settings file.
-src/report.rs       The end-of-session summary.
-shaders/            The HUD's shaders, as GLSL and as compiled SPIR-V.
-assets/             The glyph atlas, baked from the Geist fonts.
+src/lib.rs            The exported entry point and the crate overview.
+src/layer/            The loader interface and the command hooks.
+src/metrics/          Allocation-free frame-time statistics.
+src/overlay/          The HUD: layout, glyphs and the Vulkan renderer.
+src/telemetry.rs      GPU and CPU figures, sampled on a background thread.
+src/limiter.rs        The frame limiter.
+src/config.rs         The settings file.
+src/report.rs         The end-of-session summary.
+shaders/              The HUD's shaders, as GLSL and as compiled SPIR-V.
+assets/               The glyph atlas, baked from the Geist fonts.
 examples/headless.rs  A test tool that presents frames without a window and saves one.
-tools/              Scripts that rebuild the atlas and the shaders.
-manifest/           The layer manifest the Vulkan loader reads.
-scripts/install.sh  Build and install for the current user.
+tools/                Scripts that rebuild the atlas and the shaders.
+manifest/             The layer manifest the Vulkan loader reads.
+scripts/install.sh    Build and install for the current user.
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks a change has to pass, how to see the HUD

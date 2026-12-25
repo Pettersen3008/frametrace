@@ -32,11 +32,13 @@ use ash::vk;
 
 use crate::{
     config::Config,
+    limiter::Limiter,
     overlay::{
         Gpu,
         Overlay, //
     },
     report,
+    telemetry::GpuId,
 };
 use abi::{
     Function,
@@ -473,9 +475,14 @@ unsafe extern "system" fn create_device(
         None
     };
 
-    registry::lock()
-        .devices
-        .insert(key, Arc::new(DeviceState::new(next, overlay)));
+    registry::lock().devices.insert(
+        key,
+        Arc::new(DeviceState::new(
+            next,
+            overlay,
+            Limiter::new(config.frame_limit),
+        )),
+    );
 
     result
 }
@@ -505,9 +512,12 @@ unsafe fn open_gpu(
 
     // SAFETY: The caller guarantees the two functions and the handles they are called with.
     // Each pointer is resolved under the name of the command whose signature it is given.
-    let (get_memory_properties, get_queue_families, get_swapchain_images) = unsafe {
+    let (get_properties, get_memory_properties, get_queue_families, get_swapchain_images) = unsafe {
         let instance_command = |name: &CStr| get_instance_proc_addr(instance, name.as_ptr());
         (
+            mem::transmute::<vk::PFN_vkVoidFunction, Option<vk::PFN_vkGetPhysicalDeviceProperties>>(
+                instance_command(command::GET_PHYSICAL_DEVICE_PROPERTIES),
+            )?,
             mem::transmute::<
                 vk::PFN_vkVoidFunction,
                 Option<vk::PFN_vkGetPhysicalDeviceMemoryProperties>,
@@ -526,11 +536,13 @@ unsafe fn open_gpu(
         )
     };
 
+    let mut properties = vk::PhysicalDeviceProperties::default();
     let mut memory = vk::PhysicalDeviceMemoryProperties::default();
     let mut family_count = 0;
     // SAFETY: `physical_device` is valid, and the out pointers are valid for writes. A null
     // array asks for the number of queue families only.
     unsafe {
+        get_properties(physical_device, &raw mut properties);
         get_memory_properties(physical_device, &raw mut memory);
         get_queue_families(physical_device, &raw mut family_count, ptr::null_mut());
     }
@@ -571,6 +583,10 @@ unsafe fn open_gpu(
             get_swapchain_images,
             set_loader_data,
             memory,
+            id: GpuId {
+                vendor: properties.vendor_id,
+                device: properties.device_id,
+            },
         },
         graphics_families,
     ))

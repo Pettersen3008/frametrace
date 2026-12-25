@@ -43,6 +43,7 @@ use crate::{
         FrameStats,
         Snapshot, //
     },
+    telemetry::Telemetry,
 };
 use geometry::Geometry;
 use shared::Shared;
@@ -101,6 +102,8 @@ pub(crate) struct Overlay {
     /// Name and version of the engine that created the instance, for the HUD's footer.
     engine: String,
     config: Config,
+    /// The hardware sampler, if the system provides any figures.
+    telemetry: Option<Telemetry>,
     /// The queues the application has fetched, with their families.
     queues: Vec<(vk::Queue, u32)>,
     swapchains: Vec<Swapchain>,
@@ -111,13 +114,17 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
-    /// Creates the overlay of a device. No GPU resources are created until the first present.
+    /// Creates the overlay of a device and starts sampling its hardware. No GPU resources are
+    /// created until the first present.
     pub(crate) fn new(gpu: Gpu, graphics_families: u64, engine: String, config: Config) -> Self {
+        let telemetry = Telemetry::start(gpu.id);
+
         Self {
             gpu,
             graphics_families,
             engine,
             config,
+            telemetry,
             queues: Vec::new(),
             swapchains: Vec::new(),
             shared: None,
@@ -264,10 +271,13 @@ impl Overlay {
         self.hud.refresh(
             stats,
             now,
-            swapchain.surface.extent,
-            swapchain.present_mode,
-            &self.engine,
-            self.config.opacity,
+            &Scene {
+                extent: swapchain.surface.extent,
+                present_mode: swapchain.present_mode,
+                engine: &self.engine,
+                config: self.config,
+                telemetry: self.telemetry.as_ref(),
+            },
         );
         let extent = swapchain.surface.extent;
         let origin = [
@@ -305,6 +315,9 @@ impl Overlay {
     ///
     /// The device must still be live, and no other thread may be using it.
     pub(crate) unsafe fn destroy(&mut self) {
+        // Dropping the sampler joins its thread, which must not outlive the device's layer.
+        self.telemetry = None;
+
         for swapchain in self.swapchains.drain(..) {
             if let TargetState::Ready(mut target) = swapchain.target {
                 // SAFETY: The caller guarantees the device. An application has to destroy its
@@ -321,17 +334,18 @@ impl Overlay {
     }
 }
 
+/// What the HUD is drawn for: the swapchain, the settings and the hardware.
+struct Scene<'a> {
+    extent: vk::Extent2D,
+    present_mode: vk::PresentModeKHR,
+    engine: &'a str,
+    config: Config,
+    telemetry: Option<&'a Telemetry>,
+}
+
 impl Hud {
     /// Brings the figures and the shapes up to date if they are due.
-    fn refresh(
-        &mut self,
-        stats: &mut FrameStats,
-        now: Instant,
-        extent: vk::Extent2D,
-        present_mode: vk::PresentModeKHR,
-        engine: &str,
-        opacity: f32,
-    ) {
+    fn refresh(&mut self, stats: &mut FrameStats, now: Instant, scene: &Scene<'_>) {
         if is_due(self.snapshot_taken, now, SNAPSHOT_PERIOD) {
             // No snapshot means no frame since the last one. The old figures stay up.
             if let Some(snapshot) = stats.snapshot(now) {
@@ -348,13 +362,15 @@ impl Hud {
             self.size = hud::build(
                 &mut self.geometry,
                 &hud::Content {
+                    preset: scene.config.preset,
+                    hardware: scene.telemetry.map(Telemetry::latest).unwrap_or_default(),
                     snapshot: self.snapshot,
                     timeline: stats.timeline(),
                     spike,
-                    resolution: [extent.width, extent.height],
-                    present_mode: present_mode_name(present_mode),
-                    engine,
-                    opacity,
+                    resolution: [scene.extent.width, scene.extent.height],
+                    present_mode: present_mode_name(scene.present_mode),
+                    engine: scene.engine,
+                    opacity: scene.config.opacity,
                 },
             );
             self.generation += 1;

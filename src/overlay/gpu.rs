@@ -15,7 +15,10 @@ use ash::vk::{
     Handle, //
 };
 
-use crate::layer::abi::SetDeviceLoaderData;
+use crate::{
+    layer::abi::SetDeviceLoaderData,
+    telemetry::GpuId, //
+};
 
 /// The device as the next layer exposes it, with what the renderer needs to allocate from it.
 pub(crate) struct Gpu {
@@ -27,6 +30,8 @@ pub(crate) struct Gpu {
     pub(crate) set_loader_data: SetDeviceLoaderData,
     /// The memory types of the physical device.
     pub(crate) memory: vk::PhysicalDeviceMemoryProperties,
+    /// Which GPU the device runs on, for finding its telemetry.
+    pub(crate) id: GpuId,
 }
 
 impl Gpu {

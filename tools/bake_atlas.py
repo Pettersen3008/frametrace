@@ -39,6 +39,8 @@ STYLES = [
     ("MONO_400_12", "GeistMono/ttf/GeistMono-Regular.ttf", 12, None),
     ("MONO_400_13", "GeistMono/ttf/GeistMono-Regular.ttf", 13, None),
     ("MONO_400_15", "GeistMono/ttf/GeistMono-Regular.ttf", 15, None),
+    ("MONO_500_16", "GeistMono/ttf/GeistMono-Medium.ttf", 16, DIGITS),
+    ("MONO_500_17", "GeistMono/ttf/GeistMono-Medium.ttf", 17, DIGITS),
     ("MONO_500_40", "GeistMono/ttf/GeistMono-Medium.ttf", 40, DIGITS),
 ]
 

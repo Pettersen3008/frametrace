@@ -10,9 +10,11 @@
 //!
 //! - `config`: the settings file. Forbids `unsafe`.
 //! - `layer`: the loader interface and the command hooks.
+//! - `limiter`: the frame limiter. Forbids `unsafe`.
 //! - `metrics`: allocation-free frame-time statistics. Forbids `unsafe`.
 //! - `overlay`: the HUD. Its layout code is free of `unsafe`, its Vulkan code is not.
 //! - `report`: the summary printed when a device is destroyed. Forbids `unsafe`.
+//! - `telemetry`: GPU and CPU figures, sampled on a background thread. Forbids `unsafe`.
 //!
 //! # Rules for the presentation path
 //!
@@ -21,9 +23,11 @@
 
 mod config;
 mod layer;
+mod limiter;
 mod metrics;
 mod overlay;
 mod report;
+mod telemetry;
 
 /// The entry point the Vulkan loader looks up by name after it opens the library.
 ///
